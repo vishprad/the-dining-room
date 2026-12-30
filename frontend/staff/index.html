@@ -320,10 +320,6 @@ function mockCreate(m, tableId, items) {
   return o;
 }
 
-function mockRelease(m, o) {
-  for (const it of o.items) for (const [ing, q] of m.recipes[it.menu_item_id] || []) ingOf(m, ing).qty += q * it.qty;
-}
-
 function mockHints(m, o, n) {
   const items = o.items.filter(i => i.course_no === n);
   const max = Math.max(...items.map(i => dishOf(m, i.menu_item_id).prep_min));
@@ -343,12 +339,6 @@ const mockApi = {
     if (o.status !== "placed") throw mockErr(409, { error: "invalid_transition", from: o.status, to: "accepted" });
     o.status = "accepted";
     const c = o.courses[0]; c.status = "fired"; c.fired_at = nowIso(); c.hints = mockHints(MOCK, o, c.course_no);
-    return clone(o);
-  },
-  reject(id) {
-    const o = MOCK.orders.find(o => o.id === id);
-    if (o.status !== "placed") throw mockErr(409, { error: "invalid_transition", from: o.status, to: "rejected" });
-    o.status = "rejected"; mockRelease(MOCK, o);
     return clone(o);
   },
   fire(id, n) {
@@ -418,7 +408,6 @@ const API = {
   kitchenTask: (id,action) => post(`/kitchen/tasks/${encodeURIComponent(id)}/${action}`,action === "delay" ? {delay_min:5} : undefined),
   activeOrders: () => USE_MOCK ? mockApi.activeOrders() : http("/orders?active=true"),
   accept: id => USE_MOCK ? mockApi.accept(id) : post(`/orders/${id}/accept`),
-  reject: id => USE_MOCK ? mockApi.reject(id) : post(`/orders/${id}/reject`),
   fire: (id, n) => USE_MOCK ? mockApi.fire(id, n) : post(`/orders/${id}/courses/${n}/fire`),
   courseStatus: (id, n, status) => USE_MOCK ? mockApi.courseStatus(id, n, status) : post(`/orders/${id}/courses/${n}/status`, { status }),
   inventory: () => USE_MOCK ? mockApi.inventory() : http("/inventory"),
@@ -436,7 +425,6 @@ const state = {
   orders: [], alerts: [], inventory: [], tables: [], plan:null, planError:true,
   busy: new Set(),         // "order:action" keys with a request in flight (buttons disabled)
   msgs: {},                // order id -> inline error message
-  confirmReject: null,     // order id waiting for the second "Reject" tap
   seenOrders: null,        // order ids already shown (to detect NEW orders for the beep)
   flash: new Set(),        // order ids to highlight
   knownLow: null,          // ingredient ids already low (toast only on a new crossing)
@@ -493,11 +481,9 @@ function renderBoard() {
   for (const o of state.orders) {
     const flash = state.flash.has(o.id) ? "flash" : "";
     if (o.status === "placed") {
-      const confirming = state.confirmReject === o.id;
       cols.New.push(`<div class="card k-new ${flash}">${head(o, o.created_at)}
         ${o.courses.map(c => `<div class="course-label">Course ${c.course_no}</div>${itemsHtml(o, c.course_no)}`).join("")}
-        <div class="actions">${btn("Accept", "ok", "accept", o)}
-          <button class="btn ghost ${confirming ? "confirm" : ""}" data-action="reject" data-order="${o.id}">${confirming ? "Tap again to reject" : "Reject"}</button></div>
+        <div class="actions">${btn("Accept", "ok", "accept", o)}</div>
         ${msgHtml(o)}</div>`);
       continue;
     }
@@ -649,7 +635,7 @@ async function poll() {
 function renderAll() {
   // Re-render a panel only when its data changed (the board also every 30 s for the "x min ago" labels).
   const keys = {
-    board: JSON.stringify([state.orders, state.plan?.tasks, state.plan?.courses, state.planError, [...state.busy], state.msgs, state.confirmReject, [...state.flash], Math.floor(Date.now() / 30000)]),
+    board: JSON.stringify([state.orders, state.plan?.tasks, state.plan?.courses, state.planError, [...state.busy], state.msgs, [...state.flash], Math.floor(Date.now() / 30000)]),
     stations: JSON.stringify([state.plan?.stations,state.planError,USE_MOCK]),
     alerts: JSON.stringify(state.alerts), inventory: JSON.stringify(state.inventory), tables: JSON.stringify(state.tables),
   };
@@ -685,12 +671,6 @@ $("colNew").parentElement.parentElement.addEventListener("click", e => {
     if (USE_MOCK || state.planError) return;
     const id = b.dataset.task, action = a.slice(5);
     return run(o,a,id,() => API.kitchenTask(id,action));
-  }
-  if (a === "reject") {
-    // Two taps: rejecting releases the stock and tells the customer, so avoid accidents.
-    if (state.confirmReject !== o) { state.confirmReject = o; renderAll(); setTimeout(() => { if (state.confirmReject === o) { state.confirmReject = null; renderAll(); } }, 4000); return; }
-    state.confirmReject = null;
-    return run(o, a, n, () => API.reject(o));
   }
   if (a === "accept") return run(o, a, n, () => API.accept(o));
   if (a === "fire") return run(o, a, n, () => API.fire(o, n));

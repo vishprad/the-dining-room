@@ -106,6 +106,7 @@
   .rec-body { flex: 1; min-width: 0; }
   .rec-reason { font-size: 13px; color: var(--veg); margin-top: 3px; }
   .rec-note { font-size: 13px; background: #fff8e1; color: #5d4300; border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
+  .rec-error { background: #fdecea; color: #6b1d18; }
   .rec-clear { border: 0; background: none; color: var(--muted); font-size: 13px; padding: 6px 0 0; text-decoration: underline; }
   /* ---- Order status ---- */
   .status { background: var(--card); border: 2px solid var(--ink); border-radius: 14px; padding: 14px; margin-top: 12px; }
@@ -443,6 +444,8 @@ const state = {
   idempotencyKey: null,     // one key per checkout attempt; reused on retry so a retry can't double-order
   placing: false,           // true while the POST is in flight (button disabled)
   recs: null,               // last recommender response, or null
+  recError: null,           // message shown when the recommender request fails
+  lastQuery: "",            // the last question asked (for "Try again")
   asking: false,            // true while waiting for the recommender
   order: null,              // the table's current Order (from GET /api/orders/{id})
   firing: false,            // true while "Start next course" is in flight
@@ -624,6 +627,12 @@ function renderRecs() {
   $("askBtn").disabled = state.asking;
   $("askBtn").textContent = state.asking ? "…" : "Ask";
   const r = state.recs;
+  if (state.recError) {
+    // The question failed (server down, network blip): say so, and offer a retry.
+    $("recs").innerHTML = `<div class="rec-note rec-error" role="alert">${escapeHtml(state.recError)}</div>
+      <button class="rec-clear" id="retryRecs" type="button">Try again</button>`;
+    return;
+  }
   if (!r) { $("recs").innerHTML = ""; return; }
 
   const looking = describeUnderstood(r.understood);
@@ -653,9 +662,13 @@ function renderRecs() {
 async function ask(query) {
   query = query.trim();
   if (!query || state.asking) return;
-  state.asking = true; renderRecs();
+  state.asking = true; state.recError = null; state.lastQuery = query; renderRecs();
   try {
     state.recs = await getRecommendations(query);
+  } catch (e) {
+    console.warn("recommender failed", e);
+    state.recs = null;
+    state.recError = "Couldn't get suggestions right now. You can still browse the menu below.";
   } finally {
     state.asking = false; renderRecs();
   }
@@ -806,6 +819,7 @@ function handleQtyClick(e) {
 
 $("recs").addEventListener("click", e => {
   handleQtyClick(e);
+  if (e.target.id === "retryRecs") { ask(state.lastQuery || $("askInput").value); return; }
   if (e.target.id === "clearRecs") { state.recs = null; $("askInput").value = ""; renderRecs(); }
 });
 

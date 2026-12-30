@@ -485,7 +485,7 @@ function coursePlanHtml(o,c) {
   if (USE_MOCK) return itemsHtml(o,c.course_no) + hintsHtml(c) + `<div class="actions">${c.status === "fired" ? btn("Start cooking", "warn", "preparing", o,c.course_no) : btn("Mark ready","ok","ready",o,c.course_no)}</div>`;
   const tasks = (state.plan?.tasks || []).filter(t => t.order_id === o.id && t.course_no === c.course_no);
   const summary = state.plan?.courses.find(t => t.order_id === o.id && t.course_no === c.course_no);
-  const info = summary ? `<div class="plan-note">Course ETA: ${timeLabel(summary.estimated_finish_at)} · finish gap: ${summary.estimated_finish_gap_min == null ? "unknown" : `${summary.estimated_finish_gap_min} min`}</div>` : "";
+  const info = summary ? `<div class="plan-note">Course ETA: ${timeLabel(summary.estimated_finish_at)} · finish gap: ${summary.estimated_finish_gap_min == null ? "unknown" : `${Math.round(summary.estimated_finish_gap_min)} min`}</div>` : "";  // server sends decimals (e.g. 10.96); show whole minutes
   return tasks.length ? info + tasks.map(taskHtml).join("") : `<div class="plan-note">${state.planError ? "Kitchen plan unavailable" : "Waiting for the current kitchen plan..."}</div>`;
 }
 function renderBoard() {

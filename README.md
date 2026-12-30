@@ -4,7 +4,9 @@ Offline restaurant hackathon prototype: customer ordering, live recipe inventory
 
 ## Run on Windows
 
-From the repository root in PowerShell:
+Double-click `run-local.cmd` after dependencies are installed, or run `powershell -ExecutionPolicy Bypass -File .\run-local.ps1` to prepare the environment and start the server. Both default to port 8000 (an optional port argument is supported).
+
+Alternatively, from the repository root in PowerShell:
 
 ```powershell
 py -3.11 -m venv .venv
@@ -57,3 +59,22 @@ See `CONTRACT.md` for the shared API, `KITCHEN_API.md` for the new scheduler con
 ## Limits
 
 The recommender and scheduling engine are rule-based, not trained ML. Menu recipes, allergens, preparation durations, batch sizes, tax and station capacity are sample assumptions; confirm real allergies with staff. The billing feature records a demo payment, not a real payment transaction. Protected LAN mode provides basic staff authentication and browser-session order isolation; it is not production-grade authorization. The staff reset endpoint is destructive to demo data. Run on a trusted local network only. No database is committed.
+
+## Daily inventory intelligence
+
+Open **http://127.0.0.1:8000/staff/forecast.html** (also linked from Staff → Operations Copilot → Inventory forecast). This is a separate daily planning feature; the original 60-minute live-rate forecast remains available.
+
+- Select **Synthetic demo** to immediately exercise the forecasting pipeline with 84 days of deterministic, generated sales. The current database stock and current-day reservations are real app state; the synthetic history is read-only and never imported into the database. Purchasing and delivery recording are disabled in this mode to avoid acting on fabricated demand.
+- Select **Restaurant history** and import actual daily sales as CSV. Download the template in the dashboard; fill all quantities, including zeros. Format: `date,menu_item_id,qty`. Use menu IDs from the existing database, 28+ contiguous past dates, and one row per menu item per date. History must end within seven days of today. Import replaces earlier imported history atomically and does not change available stock.
+- Actual app orders contribute demand from retained reservations. Imported dates take precedence over overlapping live dates, and only contiguous days after the import extend training. Days without any retained reservations are not assumed to be recorded zero-sales days. If no adequate contiguous history exists, only current stock alerts are shown.
+- For each dish the engine fits a regularized linear regression on weekday indicators, previous-day demand, previous-week demand and the trailing seven-day mean; it compares against a seven-day seasonal-naive baseline on a chronological one-step holdout. The lowest MAE model per dish is refit on the available historical series (baseline needs no fit). Multi-day predictions are recursive. Reported MAE is a validation score, not an independent test or real-restaurant proof.
+- Today's predicted remaining demand subtracts orders already reserved today, so those orders are not counted twice when comparing against available inventory. Future daily portions are multiplied by recipe ingredient quantities, then summed across dishes; manually disabled dishes have zero projected future servings. Stockout dates are conditional on no incoming deliveries. Existing stock thresholds serve as buffers, and purchases are rounded up in the configured ingredient unit.
+- Select 1, 3 or 7 days. Filter by risk or potential excess; see the top recipe demand drivers. Export a real-history purchase list, and record a confirmed physical delivery through the existing restock API. Potential excess is inventory exceeding two horizon-demand totals plus buffer, not a prediction of expiry. Supplier lead times, shelf life/lot tracking, stockout-censored lost sales, intraday opening hours, and external events are not modeled.
+- Endpoints: `GET /api/forecast?mode=real&horizon=3` and `POST /api/forecast/history` with JSON `{"csv":"date,menu_item_id,qty\n..."}`. The forecast endpoints inherit staff-only authentication in protected mode. Reset clears imported history.
+- No additional packages, GPU, network access or paid APIs are required. The real model requires actual sales; the repository has no confirmed restaurant sales dataset, so synthetic demo figures must not be presented as real-world accuracy.
+
+Run targeted tests: `python -m pytest -q tests/test_forecasting.py`.
+
+## Cart reservations and table cards
+
+The customer menu reserves ingredients for three minutes while a cart is active. Another cart cannot reserve or order the held ingredients; removing items releases them, and an abandoned cart expires. Holds are not completed orders or recorded sales and do not reduce physical stock or inflate daily demand. In protected LAN mode cart ownership is scoped to the signed customer session. Use `/card/4` (or another existing table number) from the staff browser to print an offline QR table card.

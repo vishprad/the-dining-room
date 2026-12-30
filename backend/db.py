@@ -2,7 +2,7 @@
 import json
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS orders (
  id INTEGER PRIMARY KEY, table_id INTEGER NOT NULL REFERENCES tables(id),
  idempotency_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
  created_at TEXT NOT NULL, data TEXT NOT NULL, customer_session TEXT
+);
+CREATE TABLE IF NOT EXISTS demand_history (
+ day TEXT NOT NULL, menu_id INTEGER REFERENCES menu(id), qty INTEGER NOT NULL CHECK(qty>=0),
+ PRIMARY KEY(day, menu_id)
 );
 -- Cart holds: dishes in a customer's cart, kept for them for a few minutes.
 -- Stored per dish; stock maths turns them into ingredient amounts (see engine.held_ingredients).
@@ -71,7 +75,7 @@ def seed(conn):
 
 def initialize():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH, timeout=10) as conn:
+    with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn, conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
         if "customer_session" not in {row[1] for row in conn.execute("PRAGMA table_info(orders)")}:
@@ -82,6 +86,6 @@ def initialize():
 
 def reset():
     with transaction(write=True) as conn:
-        for table in ("cart_holds", "reservations", "orders", "recipes", "menu", "ingredients", "tables"):
+        for table in ("demand_history", "cart_holds", "reservations", "orders", "recipes", "menu", "ingredients", "tables"):
             conn.execute(f"DELETE FROM {table}")
         seed(conn)

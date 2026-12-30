@@ -3,6 +3,8 @@ __pycache__/
 .venv/
 venv/
 backend/restaurant.db
+backend/restaurant.db-*
+.pytest_cache/
 .DS_Store
 team-messages.md
 prompt-P2-backend.md

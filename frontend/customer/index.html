@@ -137,7 +137,7 @@
     <h1>The Dining Room</h1>
     <span class="table-tag" id="tableTag">Table –</span>
   </div>
-  <div class="mode-badge" id="modeBadge" hidden>Demo data (backend not reachable)</div>
+  <div class="mode-badge" id="modeBadge" hidden>Demo data (isolated rehearsal)</div>
   <div class="chips" id="chips"></div>
   <div class="gst-note">Prices exclude 5% GST</div>
 </header>
@@ -302,14 +302,7 @@ async function api(path, options = {}) {
 
 async function loadMenu() {
   if (USE_MOCK) return structuredClone(MOCK_MENU);
-  try {
-    return await api("/menu");
-  } catch (e) {
-    // Backend not running yet (or network blip on first load): fall back to mock data.
-    console.warn("Menu API unreachable, using mock data", e);
-    USE_MOCK = true;
-    return structuredClone(MOCK_MENU);
-  }
+  return await api("/menu");
 }
 
 // Mock version of POST /api/orders, so the cart can be tested without P2's backend.
@@ -435,15 +428,14 @@ async function getRecommendations(query) {
   try {
     return await api("/recommend", { method: "POST", body: JSON.stringify({ query }) });
   } catch (e) {
-    // Backend hiccup: still give an answer from the live menu we already have.
-    console.warn("recommend API failed, using local fallback", e);
-    return mockRecommend(query, state.menu);
+    throw e;
   }
 }
 
 /* ===================== 4. STATE ===================== */
 const state = {
   menu: [],                 // [MenuItem] from the API
+  menuOffline: !USE_MOCK,
   activeFilters: new Set(), // keys of FILTERS that are switched on
   cart: new Map(),          // menu_item_id -> { qty, course_no }
   shortfalls: {},           // menu_item_id -> max_available (from a 409 response)
@@ -535,7 +527,8 @@ function renderMenu() {
 
 function renderHeader() {
   $("tableTag").textContent = `Table ${TABLE_ID}`;
-  $("modeBadge").hidden = !USE_MOCK;
+  $("modeBadge").hidden = !USE_MOCK && !state.menuOffline;
+  $("modeBadge").textContent = USE_MOCK ? "Demo data (isolated rehearsal)" : "Kitchen disconnected — reconnecting";
 }
 
 const COURSE_LABELS = { 1: "Course 1 · first", 2: "Course 2 · next", 3: "Course 3 · last" };
@@ -580,7 +573,7 @@ function renderCart() {
 
   // Block ordering while any line can't be fulfilled; the customer fixes it first.
   const blocked = Object.keys(issues).length > 0;
-  $("placeOrder").disabled = state.placing || count === 0 || blocked;
+  $("placeOrder").disabled = state.placing || count === 0 || blocked || state.menuOffline;
   $("placeOrder").textContent = state.placing ? "Sending to kitchen…"
     : blocked ? "Fix the highlighted items first"
     : `Place order · ₹${bill.total}`;
@@ -876,15 +869,15 @@ $("placeOrder").addEventListener("click", async () => {
 
 /* ===================== 7. START ===================== */
 async function refreshMenu() {
-  state.menu = await loadMenu();
+  try { state.menu = await loadMenu(); state.menuOffline = false; }
+  catch (e) { state.menuOffline = true; console.warn("Kitchen menu unavailable", e); }
   renderHeader(); renderMenu(); renderCart(); renderRecs();
 }
 
 // Polling: if one poll fails (network blip), keep showing the last good menu.
 // We never silently switch to mock data in the middle of a demo.
 async function pollMenu() {
-  try { state.menu = await api("/menu"); renderMenu(); renderCart(); renderRecs(); }
-  catch (e) { console.warn("poll failed, keeping last menu", e); }
+  await refreshMenu();
 }
 
 renderChips();

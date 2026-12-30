@@ -7,8 +7,7 @@
 <!--
   Staff screen (kitchen + manager + cashier). Served by the backend at /staff.
   One self-contained file: no build step, no CDN, works offline.
-  Talks to /api/* (CONTRACT.md). If the backend isn't running, it uses built-in
-  demo data with a "Demo data" badge, so it can be built and rehearsed alone.
+  Talks to /api/* (CONTRACT.md). Explicit ?mock=1 enables isolated rehearsal data.
   Sized for a laptop on a projector: big type, high contrast.
 -->
 <style>
@@ -69,6 +68,17 @@
   .btn:disabled { opacity: .5; cursor: default; }
   .card-msg { font-size: 13px; color: var(--bad); margin-top: 6px; font-weight: 600; }
 
+  .kitchen-panel { margin:16px 20px 0; }
+  .station-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px; }
+  .station-tile { background:#f6f3ee; border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .station-tile b { display:block; } .station-tile.occupied { background:var(--cook); }
+  .task { border-top:1px solid var(--line); padding:10px 0 4px; margin-top:7px; }
+  .task-name { font-weight:750; overflow-wrap:anywhere; }
+  .task-meta,.plan-note { color:var(--muted); font-size:13px; margin-top:5px; }
+  .task-label { font-size:13px; font-weight:700; color:var(--warn); margin-top:5px; }
+  .task-label.ready { color:var(--ok); } .task-label.overdue,.task-label.blocked { color:var(--bad); }
+  .task .btn { font-size:13px; padding:8px; }
+  @media(max-width:640px) { .kitchen-panel { margin:10px 12px 0; scroll-margin-top:56px; } }
   /* ---- Side panels ---- */
   .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
   .panel h2 { margin: 0 0 10px; font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
@@ -152,7 +162,7 @@
 <header>
   <h1>The Dining Room · Staff</h1>
   <span class="sub" id="clock"></span>
-  <span class="badge" id="modeBadge" hidden>Demo data (backend not reachable)</span>
+  <span class="badge" id="modeBadge" hidden>Demo data (isolated rehearsal)</span>
   <span class="spacer"></span>
   <button class="hbtn" id="simBtn" hidden title="Demo only: pretend Table 4 orders the demo meal">+ Simulate Table 4 order</button>
   <button class="hbtn" id="soundBtn">🔔 Sound: off</button>
@@ -162,9 +172,13 @@
 <nav class="jump" aria-label="Jump to section">
   <a href="#secNew">New <b id="jNew">0</b></a><a href="#secCook">Cooking <b id="jCook">0</b></a>
   <a href="#secHold">On hold <b id="jHold">0</b></a><a href="#secReady">Ready <b id="jReady">0</b></a>
-  <a href="#secAlerts">Alerts <b id="jAlerts">0</b></a><a href="#secTables">Tables</a><a href="#secInv">Inventory</a>
+  <a href="#secKitchen">Stations</a><a href="#secAlerts">Alerts <b id="jAlerts">0</b></a><a href="#secTables">Tables</a><a href="#secInv">Inventory</a>
 </nav>
 
+<section class="panel kitchen-panel" id="secKitchen" aria-label="Live kitchen coordinator">
+  <h2>Live kitchen coordinator</h2><div id="stationGrid" class="station-grid"></div>
+  <div id="planStatus" class="plan-note" role="status">Connecting...</div>
+</section>
 <div class="wrap">
   <section class="board" aria-label="Order board">
     <div class="col c-new" id="secNew"><h2>New <span class="count" id="nNew">0</span></h2><div id="colNew"></div></div>
@@ -370,6 +384,8 @@ async function http(path, options = {}) {
 const post = (path, body) => http(path, { method: "POST", body: JSON.stringify(body || {}) });
 
 const API = {
+  kitchenPlan: () => USE_MOCK ? null : http("/kitchen/plan"),
+  kitchenTask: (id,action) => post(`/kitchen/tasks/${encodeURIComponent(id)}/${action}`,action === "delay" ? {delay_min:5} : undefined),
   activeOrders: () => USE_MOCK ? mockApi.activeOrders() : http("/orders?active=true"),
   accept: id => USE_MOCK ? mockApi.accept(id) : post(`/orders/${id}/accept`),
   reject: id => USE_MOCK ? mockApi.reject(id) : post(`/orders/${id}/reject`),
@@ -387,7 +403,7 @@ const API = {
 
 /* ===================== 4. STATE ===================== */
 const state = {
-  orders: [], alerts: [], inventory: [], tables: [],
+  orders: [], alerts: [], inventory: [], tables: [], plan:null, planError:true,
   busy: new Set(),         // "order:action" keys with a request in flight (buttons disabled)
   msgs: {},                // order id -> inline error message
   confirmReject: null,     // order id waiting for the second "Reject" tap
@@ -422,6 +438,26 @@ function head(o, when) {
 }
 const msgHtml = o => state.msgs[o.id] ? `<div class="card-msg">${escapeHtml(state.msgs[o.id])}</div>` : "";
 
+const stationName = id => state.plan?.stations.find(s => s.id === id)?.name || id;
+const timeLabel = iso => iso ? new Date(iso).toLocaleTimeString("en-IN", {hour:"2-digit",minute:"2-digit"}) : "Unknown";
+function renderStations() {
+  $("stationGrid").innerHTML = (state.plan?.stations || []).map(s => `<div class="station-tile ${s.occupied ? "occupied" : ""}"><b>${escapeHtml(s.name)}</b><span>${s.occupied}/${s.capacity} busy</span></div>`).join("");
+  $("planStatus").textContent = USE_MOCK ? "Demo mode: live scheduling unavailable." : state.planError ? "Live kitchen disconnected — task controls disabled. Reconnecting..." : "Live · updates every 2 seconds. Finish times are estimates.";
+}
+function taskHtml(t) {
+  const labels = {start_now:"Suggested start now", waiting:`Suggested start in ${t.start_in_min} min`, preparing:"Cooking", overdue:"Overdue — finish time uncertain", blocked:"Waiting for an uncertain station", ready:"Ready — waiting for other dishes"};
+  const disabled = state.planError || [...state.busy].some(k => k.startsWith(`${t.order_id}:task-`) && k.endsWith(`:${t.id}`));
+  const button = (action,label,cls,off=false) => `<button class="btn ${cls}" data-action="task-${action}" data-order="${t.order_id}" data-task="${escapeHtml(t.id)}" ${disabled || off ? "disabled" : ""}>${label}</button>`;
+  const controls = t.status === "waiting" ? button("start", !t.can_start ? "Station busy" : t.action === "start_now" ? "Start cooking" : "Start early", "warn", !t.can_start) : t.status === "preparing" ? button("ready","Mark ready","ok") + button("delay","+5 min delay","") : "";
+  return `<div class="task"><div class="task-name">${t.qty}x ${escapeHtml(t.name)}</div><div class="task-meta">${escapeHtml(stationName(t.station))} · ${t.duration_min} min prep${t.delay_min ? ` · +${t.delay_min} min delay` : ""}</div><div class="task-label ${escapeHtml(t.action)}">${escapeHtml(labels[t.action] || t.action)}</div><div class="task-meta">${t.status === "ready" ? "Finished" : "Estimated finish"}: ${timeLabel(t.estimated_finish_at)}</div>${controls ? `<div class="actions">${controls}</div>` : ""}</div>`;
+}
+function coursePlanHtml(o,c) {
+  if (USE_MOCK) return itemsHtml(o,c.course_no) + hintsHtml(c) + `<div class="actions">${c.status === "fired" ? btn("Start cooking", "warn", "preparing", o,c.course_no) : btn("Mark ready","ok","ready",o,c.course_no)}</div>`;
+  const tasks = (state.plan?.tasks || []).filter(t => t.order_id === o.id && t.course_no === c.course_no);
+  const summary = state.plan?.courses.find(t => t.order_id === o.id && t.course_no === c.course_no);
+  const info = summary ? `<div class="plan-note">Course ETA: ${timeLabel(summary.estimated_finish_at)} · finish gap: ${summary.estimated_finish_gap_min == null ? "unknown" : `${summary.estimated_finish_gap_min} min`}</div>` : "";
+  return tasks.length ? info + tasks.map(taskHtml).join("") : `<div class="plan-note">${state.planError ? "Kitchen plan unavailable" : "Waiting for the current kitchen plan..."}</div>`;
+}
 function renderBoard() {
   const cols = { New: [], Cook: [], Hold: [], Ready: [] };
   for (const o of state.orders) {
@@ -440,9 +476,7 @@ function renderBoard() {
       const n = c.course_no;
       if (c.status === "fired" || c.status === "preparing") {
         cols.Cook.push(`<div class="card k-cook">${head(o, c.fired_at)}
-          <div class="course-label">Course ${n} · ${c.status === "fired" ? "to start" : "cooking"}</div>${itemsHtml(o, n)}
-          ${hintsHtml(c)}
-          <div class="actions">${c.status === "fired" ? btn("Start cooking", "warn", "preparing", o, n) : btn("Mark ready", "ok", "ready", o, n)}</div>
+          <div class="course-label">Course ${n} · ${c.status === "fired" ? "to start" : "cooking"}</div>${coursePlanHtml(o, c)}
           ${msgHtml(o)}</div>`);
       } else if (c.status === "held") {
         const prev = o.courses.filter(p => p.course_no < n).sort((a, b) => b.course_no - a.course_no)[0];
@@ -554,8 +588,13 @@ function beep() {
   } catch { /* sound is optional */ }
 }
 
+let pollGeneration = 0;
 async function poll() {
-  const [orders, alerts, inventory, tables] = await Promise.allSettled([API.activeOrders(), API.alerts(), API.inventory(), API.tables()]);
+  const generation = ++pollGeneration;
+  const [orders, alerts, inventory, tables, plan] = await Promise.allSettled([API.activeOrders(), API.alerts(), API.inventory(), API.tables(), API.kitchenPlan()]);
+  if (generation !== pollGeneration) return;
+  state.planError = plan.status !== "fulfilled" || !plan.value || orders.status !== "fulfilled";
+  if (plan.status === "fulfilled" && plan.value) state.plan = plan.value;
   // Each panel keeps its last good data if its request fails (network blip).
   if (orders.status === "fulfilled") {
     state.orders = orders.value;
@@ -580,9 +619,11 @@ async function poll() {
 function renderAll() {
   // Re-render a panel only when its data changed (the board also every 30 s for the "x min ago" labels).
   const keys = {
-    board: JSON.stringify([state.orders, [...state.busy], state.msgs, state.confirmReject, [...state.flash], Math.floor(Date.now() / 30000)]),
+    board: JSON.stringify([state.orders, state.plan?.tasks, state.plan?.courses, state.planError, [...state.busy], state.msgs, state.confirmReject, [...state.flash], Math.floor(Date.now() / 30000)]),
+    stations: JSON.stringify([state.plan?.stations,state.planError,USE_MOCK]),
     alerts: JSON.stringify(state.alerts), inventory: JSON.stringify(state.inventory), tables: JSON.stringify(state.tables),
   };
+  if (keys.stations !== last.stations) { renderStations(); last.stations = keys.stations; }
   if (keys.board !== last.board) { renderBoard(); last.board = keys.board; }
   if (keys.alerts !== last.alerts) { renderAlerts(); last.alerts = keys.alerts; }
   if (keys.inventory !== last.inventory && renderInventory()) last.inventory = keys.inventory;
@@ -597,18 +638,24 @@ function renderAll() {
 /* ===================== 10. ACTIONS ===================== */
 async function run(o, action, n, fn) {
   const key = `${o}:${action}:${n}`;
+  if (state.busy.has(key)) return;
   state.busy.add(key); delete state.msgs[o]; renderAll();
   try { await fn(); }
   catch (e) {
     // 409 = someone (e.g. the customer, or another staff screen) already did it.
-    state.msgs[o] = e.status === 409 ? "Already updated elsewhere. Refreshed." : `Couldn't save (${e.message}). Try again.`;
-  } finally { state.busy.delete(key); await poll(); }
+    state.msgs[o] = e.body?.error === "station_busy" ? "Station already busy. Wait for it to become free." : e.status === 409 ? "Already updated elsewhere. Refreshed." : `Couldn't save (${e.message}). Try again.`;
+  } finally { ++pollGeneration; state.busy.delete(key); await poll(); }
 }
 
 $("colNew").parentElement.parentElement.addEventListener("click", e => {
   const b = e.target.closest("[data-action]");
   if (!b || b.disabled) return;
   const o = Number(b.dataset.order), n = Number(b.dataset.course) || "", a = b.dataset.action;
+  if (a.startsWith("task-")) {
+    if (USE_MOCK || state.planError) return;
+    const id = b.dataset.task, action = a.slice(5);
+    return run(o,a,id,() => API.kitchenTask(id,action));
+  }
   if (a === "reject") {
     // Two taps: rejecting releases the stock and tells the customer, so avoid accidents.
     if (state.confirmReject !== o) { state.confirmReject = o; renderAll(); setTimeout(() => { if (state.confirmReject === o) { state.confirmReject = null; renderAll(); } }, 4000); return; }
@@ -680,7 +727,7 @@ async function start() {
   tick(); setInterval(tick, 10000);
   if (!USE_MOCK) {
     try { await http("/orders?active=true"); }
-    catch { console.warn("API unreachable, using demo data"); USE_MOCK = true; }
+    catch { console.warn("API unavailable; retrying live connection"); }
   }
   if (USE_MOCK) MOCK = freshMock();
   await poll();

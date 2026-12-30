@@ -10,7 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import db, engine, kitchen, copilot, security
+from . import db, engine, kitchen, copilot, security, forecasting
 from .recommend import recommend as recommend_dishes
 
 @asynccontextmanager
@@ -128,17 +128,29 @@ class ScenarioRequest(BaseModel):
     new_orders: int = Field(default=0, ge=0, le=10)
     quantity: int = Field(default=1, ge=1, le=10)
 
+def scoped_holder(request: Request, holder, table_id=None):
+    # Protected LAN carts belong to a signed customer session, not a supplied ID.
+    if not security.enabled():
+        return holder
+    owner = security.customer_session(request, table_id)
+    return f"session:{owner}" if owner else None
+
+
 @app.get("/api/menu")
-def get_menu(include_eta: bool=False, holder: HolderID | None = None):
+def get_menu(request: Request, include_eta: bool=False, holder: HolderID | None = None):
     # A customer passes their cart id: stock in OTHER carts is shown as reserved.
     counted = holder is not None
+    holder = scoped_holder(request, holder) if counted else None
     with db.transaction() as conn:
         return copilot.menu_with_eta(conn, holder=holder, count_holds=counted) if include_eta else engine.menu(conn, holder, counted)
 
 @app.put("/api/holds")
-def put_holds(request: HoldRequest):
+def put_holds(request: HoldRequest, http_request: Request):
+    holder = scoped_holder(http_request, request.holder, request.table_id)
+    if not holder:
+        raise HTTPException(403, 'Open the correct table menu first')
     with db.transaction(write=True) as conn:
-        return engine.set_holds(conn, request.holder, request.table_id, [(i.menu_item_id, i.qty) for i in request.items])
+        return engine.set_holds(conn, holder, request.table_id, [(i.menu_item_id, i.qty) for i in request.items])
 
 @app.get('/api/copilot/forecast')
 def inventory_forecast():
@@ -152,10 +164,29 @@ def simulate_scenario(request: ScenarioRequest):
         raise HTTPException(422, 'Choose a station or cooking task for the delay')
     with db.transaction() as conn: return copilot.scenario(conn, request)
 
-@app.post("/api/recommend")
-def recommend(request: RecommendRequest):
+class HistoryImport(BaseModel):
+    csv: str = Field(min_length=1, max_length=55000)
+
+
+@app.get("/api/forecast")
+def daily_forecast(mode: Literal["real", "demo"]="real", horizon: Annotated[int, Field(ge=1, le=7)]=3):
     with db.transaction() as conn:
-        return recommend_dishes(request.query, engine.menu(conn, request.holder, count_holds=True))
+        return forecasting.forecast(conn, mode, horizon)
+
+
+@app.post("/api/forecast/history")
+def load_forecast_history(request: HistoryImport):
+    try:
+        with db.transaction(write=True) as conn:
+            return forecasting.import_history(conn, request.csv)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/recommend")
+def recommend(request: RecommendRequest, http_request: Request):
+    with db.transaction() as conn:
+        return recommend_dishes(request.query, engine.menu(conn, scoped_holder(http_request, request.holder), count_holds=True))
 
 @app.post("/api/orders", status_code=201)
 def place_order(request: OrderRequest, http_request: Request):
@@ -165,7 +196,7 @@ def place_order(request: OrderRequest, http_request: Request):
         if not owner:
             raise HTTPException(403,'Open the correct table menu first')
     with db.transaction(write=True) as conn:
-        order, created = engine.place(conn,request,customer_session=owner,holder=request.holder)
+        order, created = engine.place(conn,request,customer_session=owner,holder=scoped_holder(http_request, request.holder, request.table_id))
     return JSONResponse(status_code=201 if created else 200,content=order)
 
 @app.get("/api/orders")
@@ -278,6 +309,14 @@ async def customer_page(table_id: BodyID, request: Request):
         security.set_cookie(response,request,security.CUSTOMER_COOKIE,f'{table_id}:{security.secrets.token_urlsafe(24)}')
         response.headers['Cache-Control']='no-store'
     return response
+
+
+@app.get("/card/{table_id:int}", include_in_schema=False)
+async def table_card(table_id: BodyID):
+    with db.transaction() as conn:
+        if not conn.execute('SELECT 1 FROM tables WHERE id=?', (table_id,)).fetchone():
+            raise HTTPException(404, 'Table not found')
+    return frontend_file("table-card")
 
 
 @app.get("/staff", include_in_schema=False)

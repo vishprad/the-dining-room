@@ -238,6 +238,7 @@ const POLL_MS = 2000; // menu availability refresh (contract: poll every 2 s)
    if the customer leaves, it runs out and the food goes back to everyone.
    HOLDER is this phone's random cart id for this table, kept across refreshes. */
 const HOLD_RENEW_MS = 30000;
+const MAX_CART_DISH = 6;
 const HOLDER = (() => {
   const k = `holder:${TABLE_ID}`;
   let h = localStorage.getItem(k);
@@ -485,6 +486,8 @@ const state = {
   menuOffline: !USE_MOCK,
   activeFilters: new Set(), // keys of FILTERS that are switched on
   cart: new Map(),          // menu_item_id -> { qty, course_no }
+  holdShortfalls: {},       // latest reservation response
+  holdOk: false,
   shortfalls: {},           // menu_item_id -> max_available (from a 409 response)
   idempotencyKey: null,     // one key per checkout attempt; reused on retry so a retry can't double-order
   placing: false,           // true while the POST is in flight (button disabled)
@@ -536,7 +539,7 @@ function addControl(d, soldOutLabel) {
   const qty = state.cart.get(d.id)?.qty || 0;
   if (!d.available && qty === 0) return `<button class="add" disabled>${soldOutLabel}</button>`;
   if (qty === 0) return `<button class="add" data-add="${d.id}">Add</button>`;
-  const atMax = qty >= d.servings_left;
+  const atMax = qty >= Math.min(d.servings_left, MAX_CART_DISH);
   return `
     <span class="qty stepper" aria-label="${escapeHtml(d.name)} quantity">
       <button data-dec="${d.id}" aria-label="One fewer ${escapeHtml(d.name)}">−</button>
@@ -645,7 +648,7 @@ function renderCart() {
         <div class="line-top"><span>${escapeHtml(d.name)}</span><span>₹${d.price * line.qty}</span></div>
         <div class="line-ctrl">
           <span class="qty">
-            <button data-dec="${id}" aria-label="Fewer">−</button><span>${line.qty}</span><button data-inc="${id}" aria-label="More" ${line.qty >= d.servings_left ? "disabled" : ""}>+</button>
+            <button data-dec="${id}" aria-label="Fewer">−</button><span>${line.qty}</span><button data-inc="${id}" aria-label="More" ${line.qty >= Math.min(d.servings_left, MAX_CART_DISH) ? "disabled" : ""}>+</button>
           </span>
           <select data-course="${id}" aria-label="Course for ${escapeHtml(d.name)}">
             ${[1, 2, 3].map(n => `<option value="${n}" ${n === line.course_no ? "selected" : ""}>${COURSE_LABELS[n]}</option>`).join("")}
@@ -675,7 +678,7 @@ function cartIssues() {
     const left = !d || !d.available ? 0 : d.servings_left;
     if (line.qty > left) issues[id] = left;
   }
-  for (const [id, max] of Object.entries(state.shortfalls)) {
+  for (const [id, max] of Object.entries({...state.shortfalls, ...state.holdShortfalls})) {
     const n = Number(id);
     if (state.cart.has(n) && state.cart.get(n).qty > max) issues[n] = Math.min(max, issues[n] ?? max);
   }
@@ -858,11 +861,16 @@ $("chips").addEventListener("click", e => {
 });
 
 function changeQty(id, delta) {
+  if (state.placing) return;
+  state.holdOk = false;
   id = Number(id);
   const d = dishById(id);
+  if (!d) return;
   const line = state.cart.get(id) || { qty: 0, course_no: d.course_default || 1 };
+  if (delta > 0 && line.qty >= Math.min(d.servings_left, MAX_CART_DISH)) return;
   line.qty += delta;
   if (line.qty <= 0) state.cart.delete(id); else state.cart.set(id, line);
+  state.holdShortfalls = {};
   delete state.shortfalls[id]; // the customer is fixing this line
   cartChanged();
   renderMenu(); renderCart(); renderRecs();
@@ -870,7 +878,7 @@ function changeQty(id, delta) {
 }
 
 /* ----- Cart holds ----- */
-let holdTimer = null, holdGeneration = 0;
+let holdTimer = null, holdGeneration = 0, holdQueue = Promise.resolve();
 const HOLD_TAKEN_MSG = "Another table just reserved some of this. Please adjust the highlighted items.";
 function holdPayload() {
   return { holder: HOLDER, table_id: TABLE_ID,
@@ -881,17 +889,23 @@ function scheduleHoldSync() {
   clearTimeout(holdTimer);
   holdTimer = setTimeout(syncHolds, 250);
 }
-async function syncHolds() {
-  if (USE_MOCK) return;
+function syncHolds() {
+  if (USE_MOCK || state.placing) return holdQueue;
   const generation = ++holdGeneration;
+  const payload = holdPayload();
+  holdQueue = holdQueue.then(() => sendHolds(generation, payload));
+  return holdQueue;
+}
+async function sendHolds(generation, payload) {
   try {
-    const res = await api("/holds", { method: "PUT", body: JSON.stringify(holdPayload()) });
+    const res = await api("/holds", { method: "PUT", body: JSON.stringify(payload) });
     if (generation !== holdGeneration) return; // a newer cart change already went out
     // Another table got there first. We don't store the numbers: the live menu
     // (which counts other carts' holds) already marks the line, and the mark
     // clears by itself if that table lets go.
+    state.holdShortfalls = Object.fromEntries(res.shortfalls.map(s => [s.menu_item_id, s.max_available]));
     const taken = res.shortfalls.some(s => state.cart.has(s.menu_item_id));
-    state.holdOk = res.items.length > 0;
+    state.holdOk = res.items.length > 0 && !taken;
     if (taken) showError("placeError", HOLD_TAKEN_MSG);
     await refreshMenu();
   } catch (e) {
@@ -953,7 +967,7 @@ $("cartLines").addEventListener("click", e => {
 
 $("cartLines").addEventListener("change", e => {
   const id = e.target.dataset.course;
-  if (!id) return;
+  if (!id || state.placing) return;
   state.cart.get(Number(id)).course_no = Number(e.target.value);
   cartChanged();
   renderCart();
@@ -962,6 +976,7 @@ $("cartLines").addEventListener("change", e => {
 $("placeOrder").addEventListener("click", async () => {
   if (state.placing || state.cart.size === 0) return; // guard against double taps
   state.placing = true;
+  clearTimeout(holdTimer);
   showError("placeError", "");
   renderCart();
 
@@ -976,10 +991,11 @@ $("placeOrder").addEventListener("click", async () => {
   };
 
   try {
+    await holdQueue; // finish any earlier reservation before converting the cart
     const order = await placeOrder(payload);
     // Remember the order so the status survives a page refresh on the phone.
     localStorage.setItem(`order:${TABLE_ID}`, String(order.id));
-    state.cart.clear(); state.shortfalls = {}; state.idempotencyKey = null; state.holdOk = false; // the hold became the order
+    state.cart.clear(); state.shortfalls = {}; state.holdShortfalls = {}; state.idempotencyKey = null; state.holdOk = false; // the hold became the order
     state.order = order; state.recs = null;
     closeCart();
     renderStatus(); renderRecs();
@@ -1000,6 +1016,7 @@ $("placeOrder").addEventListener("click", async () => {
     }
   } finally {
     state.placing = false;
+    if (state.cart.size) scheduleHoldSync();
     renderCart();
   }
 });

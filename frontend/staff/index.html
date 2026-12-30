@@ -184,7 +184,7 @@
 <nav class="jump" aria-label="Jump to section">
   <a href="#secNew">New <b id="jNew">0</b></a><a href="#secCook">Cooking <b id="jCook">0</b></a>
   <a href="#secHold">On hold <b id="jHold">0</b></a><a href="#secReady">Ready <b id="jReady">0</b></a>
-  <a href="#secKitchen">Stations</a><a href="#opsPanel" id="opsJump">Copilot</a><a href="#secAlerts">Alerts <b id="jAlerts">0</b></a><a href="#secTables">Tables</a><a href="#secInv">Inventory</a>
+  <a href="#secKitchen">Stations</a><a href="#opsPanel" id="opsJump">Copilot</a><a href="#secAlerts">Alerts <b id="jAlerts">0</b></a><a href="#secTables">Tables</a><a href="#secInv">Inventory</a><a href="/staff/forecast.html">Demand forecast</a>
 </nav>
 
 <section class="panel kitchen-panel" id="secKitchen" aria-label="Live kitchen coordinator">
@@ -194,7 +194,7 @@
 <details class="panel ops-panel" id="opsPanel" open hidden>
   <summary>Operations Copilot</summary>
   <div class="ops-grid">
-    <div><h3>Inventory forecast</h3><div id="forecastResults" role="status">Connecting...</div></div>
+    <div><h3>Inventory forecast</h3><p><a href="/staff/forecast.html">Open daily demand and replenishment planner &rarr;</a></p><div id="forecastResults" role="status">Connecting...</div></div>
     <div><h3>Kitchen what-if</h3><p class="ops-note">Try future workload, station pauses or cooking delays. No live orders or stock change.</p>
       <div class="ops-controls">
         <label>Additional orders<input id="opsOrderCount" type="number" min="0" max="10" value="0"></label>

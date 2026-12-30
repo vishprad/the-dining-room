@@ -1,4 +1,4 @@
-# The Dining Room — Spice Route
+# The Dining Room
 
 Offline restaurant hackathon prototype: customer ordering, live recipe inventory, rule-based meal recommendations, station-aware kitchen scheduling and demo GST billing.
 

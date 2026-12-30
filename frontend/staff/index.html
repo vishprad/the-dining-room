@@ -156,6 +156,18 @@
     .bill { box-shadow: none; width: 100%; max-height: none; }
     .bill-actions, .bill-msg { display: none; }
   }
+  .ops-panel { margin: 12px 20px; padding: 14px; }
+  .ops-panel summary { cursor:pointer; font-weight:700; }
+  .ops-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:16px; margin-top:14px; }
+  .ops-grid > div { min-width:0; }
+  .ops-grid h3 { margin:0 0 8px; font-size:16px; }
+  .ops-line { border-bottom:1px solid var(--line); padding:8px 0; font-size:14px; }
+  .ops-note { color:var(--muted); font-size:12px; line-height:1.4; }
+  .ops-controls { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .ops-controls label { display:flex; flex-direction:column; gap:3px; font-size:12px; min-width:0; }
+  .ops-controls input,.ops-controls select { width:100%; min-width:0; padding:7px; border:1px solid var(--line); border-radius:6px; font:inherit; background:var(--card); color:var(--ink); }
+  .ops-controls button { grid-column:1/-1; }
+  @media(max-width:600px){.ops-panel{margin:10px;}.ops-grid{grid-template-columns:1fr;}}
 </style>
 </head>
 <body>
@@ -172,13 +184,31 @@
 <nav class="jump" aria-label="Jump to section">
   <a href="#secNew">New <b id="jNew">0</b></a><a href="#secCook">Cooking <b id="jCook">0</b></a>
   <a href="#secHold">On hold <b id="jHold">0</b></a><a href="#secReady">Ready <b id="jReady">0</b></a>
-  <a href="#secKitchen">Stations</a><a href="#secAlerts">Alerts <b id="jAlerts">0</b></a><a href="#secTables">Tables</a><a href="#secInv">Inventory</a>
+  <a href="#secKitchen">Stations</a><a href="#opsPanel" id="opsJump">Copilot</a><a href="#secAlerts">Alerts <b id="jAlerts">0</b></a><a href="#secTables">Tables</a><a href="#secInv">Inventory</a>
 </nav>
 
 <section class="panel kitchen-panel" id="secKitchen" aria-label="Live kitchen coordinator">
   <h2>Live kitchen coordinator</h2><div id="stationGrid" class="station-grid"></div>
   <div id="planStatus" class="plan-note" role="status">Connecting...</div>
 </section>
+<details class="panel ops-panel" id="opsPanel" open hidden>
+  <summary>Operations Copilot</summary>
+  <div class="ops-grid">
+    <div><h3>Inventory forecast</h3><div id="forecastResults" role="status">Connecting...</div></div>
+    <div><h3>Kitchen what-if</h3><p class="ops-note">Try future workload, station pauses or cooking delays. No live orders or stock change.</p>
+      <div class="ops-controls">
+        <label>Additional orders<input id="opsOrderCount" type="number" min="0" max="10" value="0"></label>
+        <label>Dish per order<select id="opsDish"><option value="">Choose dish</option></select></label>
+        <label>Servings per order<input id="opsQty" type="number" min="1" max="10" value="1"></label>
+        <label>Pause station<select id="opsStation"><option value="">None</option><option value="stove">Stove</option><option value="tandoor">Tandoor</option><option value="cold">Cold / plating</option></select></label>
+        <label>Pause minutes<input id="opsPause" type="number" min="0" max="120" value="0"></label>
+        <label>Delay cooking task<select id="opsTask"><option value="">None</option></select></label>
+        <label>Extra cooking minutes<input id="opsDelay" type="number" min="0" max="120" value="0"></label>
+        <button class="btn" id="opsRun" type="button">Run what-if</button>
+      </div><div id="scenarioResults" role="status"></div>
+    </div>
+  </div>
+</details>
 <div class="wrap">
   <section class="board" aria-label="Order board">
     <div class="col c-new" id="secNew"><h2>New <span class="count" id="nNew">0</span></h2><div id="colNew"></div></div>
@@ -723,6 +753,41 @@ $("simBtn").addEventListener("click", () => {
 /* ===================== 11. START ===================== */
 function tick() { $("clock").textContent = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }); }
 
+let opsPolling = false;
+async function refreshCopilot() {
+  if (USE_MOCK || opsPolling) return;
+  opsPolling = true;
+  try {
+    const [f, menu] = await Promise.all([http('/copilot/forecast'),http('/menu')]);
+    const risks = f.ingredients.filter(i => ['risk','low_now'].includes(i.status)).sort((a,b)=>(a.threshold_in_min ?? Infinity)-(b.threshold_in_min ?? Infinity));
+    const noHistory = f.ingredients.every(i => !i.sample_orders);
+    $('forecastResults').innerHTML = `<p class="ops-note">Last ${f.window_min} min of net reservations; next ${f.horizon_min} min at the same demand rate. ${noHistory?'No recent demand yet; no predicted rate.':'Estimates, not guaranteed stockouts.'}</p>` +
+      (risks.length ? risks.map(i=>`<div class="ops-line"><b>${escapeHtml(i.name)}</b> · ${i.status==='low_now'?'Low now':`Low in ~${i.threshold_in_min} min`}<br>${i.stockout_in_min===null?'Stockout timing unknown':`Stockout in ~${i.stockout_in_min} min`} · ${i.evidence==='limited'?'Limited data':`${i.sample_orders} recent orders`}<br>Suggested restock: ${i.suggested_restock} ${escapeHtml(i.unit)}</div>`).join('') : '<p>No near-term shortages identified from available evidence.</p>');
+    const dish = $('opsDish'), selected = dish.value;
+    const choices = '<option value="">Choose dish</option>'+menu.map(d=>`<option value="${d.id}">${escapeHtml(d.name)}</option>`).join('');
+    if (dish.innerHTML !== choices) { dish.innerHTML=choices; dish.value=selected; }
+    const tasks = $('opsTask'), selectedTask=tasks.value;
+    const taskChoices='<option value="">None</option>'+(state.plan?.tasks||[]).filter(t=>t.status==='preparing').map(t=>`<option value="${escapeHtml(t.id)}">T${t.table_id}: ${escapeHtml(t.name)}</option>`).join('');
+    if(tasks.innerHTML!==taskChoices){tasks.innerHTML=taskChoices; tasks.value=selectedTask; if(!tasks.value) $('opsDelay').value='0';}
+  } catch (e) { $('forecastResults').textContent='Forecast unavailable. Reconnecting...'; }
+  finally { opsPolling=false; }
+}
+async function runCopilotScenario() {
+  const button=$('opsRun'), result=$('scenarioResults');
+  if(button.disabled || USE_MOCK) return;
+  button.disabled=true; result.textContent='Calculating...';
+  try {
+    const payload={new_orders:Number($('opsOrderCount').value),menu_item_id:Number($('opsDish').value)||null,quantity:Number($('opsQty').value),station:$('opsStation').value||null,pause_min:Number($('opsPause').value),delay_task_id:$('opsTask').value||null,delay_min:Number($('opsDelay').value)};
+    const invalid = !Number.isInteger(payload.new_orders) || payload.new_orders < 0 || payload.new_orders > 10 || !Number.isInteger(payload.quantity) || payload.quantity < 1 || payload.quantity > 10 || [payload.pause_min,payload.delay_min].some(n=>!Number.isInteger(n)||n<0||n>120);
+    if(invalid) { result.textContent='Enter whole numbers within the displayed limits.'; return; }
+    if(payload.new_orders && !payload.menu_item_id || payload.pause_min && !payload.station || payload.delay_min && !payload.delay_task_id) { result.textContent='Select a dish, station or cooking task for each requested change.'; return; }
+    if(!payload.new_orders && !payload.pause_min && !payload.delay_min) { result.textContent='Enter at least one hypothetical change.'; return; }
+    const s=await post('/copilot/scenario',payload);
+    const time=n=>n===null?'Unknown':`${n} min`;
+    result.innerHTML=`<p class="ops-note">${s.baseline_tasks} live tasks → ${s.scenario_tasks} scenario tasks · ${s.unknown_completions} uncertain completions. Read-only snapshot.</p>`+ (s.courses.length?s.courses.map(c=>`<div class="ops-line"><b>${c.hypothetical?'Hypothetical order '+Math.abs(c.order_id):'Table '+c.table_id+' · Course '+c.course_no}</b><br>${c.hypothetical?'New workload':time(c.baseline_min)} → ${time(c.scenario_min)}${c.delta_min===null?'':` (${c.delta_min>=0?'+':''}${c.delta_min} min)`}</div>`).join(''):'No active or hypothetical courses.')+ `<p class="ops-note">${escapeHtml(s.assumption)}</p>`;
+  } catch(e) { result.textContent='Scenario unavailable: '+(typeof e.body?.detail==='string' ? e.body.detail : e.body?.error || 'check inputs and connection'); }
+  finally {button.disabled=false;}
+}
 async function start() {
   tick(); setInterval(tick, 10000);
   if (!USE_MOCK) {
@@ -732,6 +797,9 @@ async function start() {
   if (USE_MOCK) MOCK = freshMock();
   await poll();
   setInterval(poll, POLL_MS);
+  $('opsPanel').hidden=USE_MOCK; $('opsJump').hidden=USE_MOCK;
+  $('opsJump').addEventListener('click',()=>{ $('opsPanel').open=true; });
+  if(!USE_MOCK){$('opsRun').addEventListener('click',runCopilotScenario);await refreshCopilot();setInterval(refreshCopilot,10000);}
 }
 start();
 </script>

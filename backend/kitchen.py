@@ -52,10 +52,11 @@ def courses(conn):
     return sorted(result, key=lambda row: (row[1]["fired_at"], row[0]["id"], row[1]["course_no"]))
 
 
-def plan(conn, at=None):
+def plan(conn, at=None, *, rows=None, station_pauses=None):
     at = at or clock()
-    rows = courses(conn)
-    available = {s: at for s in STATIONS}
+    rows = courses(conn) if rows is None else rows
+    station_pauses = station_pauses or {}
+    available = {s: at + timedelta(minutes=station_pauses.get(s, 0)) for s in STATIONS}
     occupied = defaultdict(list)
     times = {}
     for order, course, tasks in rows:

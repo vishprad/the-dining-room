@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS tables (
 CREATE TABLE IF NOT EXISTS orders (
  id INTEGER PRIMARY KEY, table_id INTEGER NOT NULL REFERENCES tables(id),
  idempotency_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
- created_at TEXT NOT NULL, data TEXT NOT NULL
+ created_at TEXT NOT NULL, data TEXT NOT NULL, customer_session TEXT
 );
 CREATE TABLE IF NOT EXISTS reservations (
  order_id INTEGER REFERENCES orders(id), course_no INTEGER NOT NULL,
@@ -67,6 +67,8 @@ def initialize():
     with sqlite3.connect(DB_PATH, timeout=10) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        if "customer_session" not in {row[1] for row in conn.execute("PRAGMA table_info(orders)")}:
+            conn.execute("ALTER TABLE orders ADD COLUMN customer_session TEXT")
     with transaction(write=True) as conn:
         if not conn.execute("SELECT 1 FROM menu LIMIT 1").fetchone():
             seed(conn)

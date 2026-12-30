@@ -7,11 +7,10 @@ from math import isfinite
 from fastapi import FastAPI, HTTPException, Request, Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import db, engine, kitchen
+from . import db, engine, kitchen, copilot, security
 from .recommend import recommend as recommend_dishes
 
 @asynccontextmanager
@@ -20,8 +19,39 @@ async def lifespan(app):
     yield
 
 app = FastAPI(title="Restaurant MVP", version="0.2.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(security.BodyLimit)
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
+
+@app.middleware('http')
+async def access_control(request: Request, call_next):
+    path = request.url.path.rstrip('/') or '/'
+    method = request.method
+    if not security.enabled() and not security.loopback_only(request):
+        return JSONResponse({'error':'local_demo_only','detail':'Configure RESTAURANT_STAFF_PASSWORD before LAN access'},status_code=403)
+    if path.startswith('/api/') and method not in ('GET','HEAD','OPTIONS') and not security.origin_allowed(request):
+        return JSONResponse({'error':'cross_origin_request'},status_code=403)
+    staff_login = False
+    if security.enabled():
+        if path.startswith('/api/'):
+            import re
+            public = (method=='GET' and path=='/api/menu') or (method=='POST' and path in ('/api/recommend','/api/orders')) or (method=='GET' and re.fullmatch(r'/api/orders/\d+',path)) or (method=='POST' and re.fullmatch(r'/api/orders/\d+/courses/\d+/fire',path))
+            if not public and not security.staff_session(request):
+                return JSONResponse({'error':'staff_auth_required'},status_code=401)
+        elif not (path.startswith(('/t/','/customer/','/shared/','/frontend/customer/','/frontend/shared/'))):
+            if not security.staff_session(request):
+                if not security.check_basic(request):
+                    return JSONResponse({'error':'staff_auth_required'},status_code=401,headers={'WWW-Authenticate':'Basic realm="The Dining Room", charset="UTF-8"'})
+                staff_login=True
+    response = await call_next(request)
+    if staff_login:
+        security.set_cookie(response,request,security.STAFF_COOKIE,'staff')
+    response.headers['X-Content-Type-Options']='nosniff'
+    response.headers['X-Frame-Options']='DENY'
+    response.headers['Referrer-Policy']='same-origin'
+    if path.startswith('/api/') or staff_login or path.startswith('/staff'):
+        response.headers['Cache-Control']='no-store'
+    return response
+
 
 @app.exception_handler(engine.DomainError)
 async def domain_error(request: Request, exc: engine.DomainError):
@@ -48,16 +78,16 @@ async def validation_error(request: Request, exc: RequestValidationError):
     return JSONResponse(status_code=422, content={"detail": _safe_json(jsonable_encoder(exc.errors()))})
 
 class RecommendRequest(BaseModel):
-    query: str
+    query: str = Field(min_length=1, max_length=1000)
 
 class CartItem(BaseModel):
     menu_item_id: BodyID
     qty: int = Field(gt=0, le=100)
-    course_no: BodyID
+    course_no: Annotated[int, Field(ge=1, le=3)]
 
 class OrderRequest(BaseModel):
     table_id: BodyID
-    idempotency_key: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1, max_length=128)
     items: list[CartItem] = Field(min_length=1, max_length=100)
 
 class CourseStatus(BaseModel):
@@ -75,9 +105,31 @@ class MenuToggle(BaseModel):
 class KitchenDelay(BaseModel):
     delay_min: int = Field(ge=1, le=120)
 
+class ScenarioRequest(BaseModel):
+    station: Literal['stove','tandoor','cold'] | None = None
+    pause_min: int = Field(default=0, ge=0, le=120)
+    delay_task_id: str | None = Field(default=None, max_length=64)
+    delay_min: int = Field(default=0, ge=0, le=120)
+    menu_item_id: BodyID | None = None
+    new_orders: int = Field(default=0, ge=0, le=10)
+    quantity: int = Field(default=1, ge=1, le=10)
+
 @app.get("/api/menu")
-def get_menu():
-    with db.transaction() as conn: return engine.menu(conn)
+def get_menu(include_eta: bool=False):
+    with db.transaction() as conn:
+        return copilot.menu_with_eta(conn) if include_eta else engine.menu(conn)
+
+@app.get('/api/copilot/forecast')
+def inventory_forecast():
+    with db.transaction() as conn: return copilot.forecast(conn)
+
+@app.post('/api/copilot/scenario')
+def simulate_scenario(request: ScenarioRequest):
+    if request.new_orders and request.menu_item_id is None:
+        raise HTTPException(422, 'Choose a dish for hypothetical orders')
+    if (request.pause_min and not request.station) or (request.delay_min and not request.delay_task_id):
+        raise HTTPException(422, 'Choose a station or cooking task for the delay')
+    with db.transaction() as conn: return copilot.scenario(conn, request)
 
 @app.post("/api/recommend")
 def recommend(request: RecommendRequest):
@@ -85,9 +137,14 @@ def recommend(request: RecommendRequest):
         return recommend_dishes(request.query, engine.menu(conn))
 
 @app.post("/api/orders", status_code=201)
-def place_order(request: OrderRequest):
+def place_order(request: OrderRequest, http_request: Request):
+    owner = None
+    if security.enabled() and not security.staff_session(http_request):
+        owner = security.customer_session(http_request,request.table_id)
+        if not owner:
+            raise HTTPException(403,'Open the correct table menu first')
     with db.transaction(write=True) as conn:
-        order, created = engine.place(conn,request)
+        order, created = engine.place(conn,request,customer_session=owner)
     return JSONResponse(status_code=201 if created else 200,content=order)
 
 @app.get("/api/orders")
@@ -95,8 +152,10 @@ def list_orders(active: bool=False):
     with db.transaction() as conn: return engine.list_orders(conn,active)
 
 @app.get("/api/orders/{order_id}")
-def get_order(order_id: RouteID):
-    with db.transaction() as conn: return engine.get_order(conn,order_id)
+def get_order(order_id: RouteID, request: Request):
+    with db.transaction() as conn:
+        security.require_order_owner(request,conn,order_id)
+        return engine.get_order(conn,order_id)
 
 @app.post("/api/orders/{order_id}/accept")
 def accept(order_id: RouteID):
@@ -111,8 +170,9 @@ def cancel(order_id: RouteID):
     with db.transaction(write=True) as conn: return engine.action(conn,order_id,"cancelled")
 
 @app.post("/api/orders/{order_id}/courses/{course_no}/fire")
-def fire_course(order_id: RouteID,course_no: RouteID):
+def fire_course(order_id: RouteID,course_no: RouteID, request: Request):
     with db.transaction(write=True) as conn:
+        security.require_order_owner(request,conn,order_id)
         order=engine.get_order(conn,order_id)
         return engine.fire(conn,order,engine.course_for(order,course_no))
 
@@ -178,6 +238,8 @@ def reset():
 # even before frontend/customer and frontend/staff have been created.
 def frontend_file(directory: str, relative_path: str = "index.html"):
     root = (FRONTEND / directory).resolve()
+    if any(part.startswith(".") for part in relative_path.replace("\\", "/").split("/")):
+        raise HTTPException(404, "Frontend file not available yet")
     path = (root / relative_path).resolve()
     if not path.is_relative_to(root) or not path.is_file():
         raise HTTPException(404, "Frontend file not available yet")
@@ -186,8 +248,15 @@ def frontend_file(directory: str, relative_path: str = "index.html"):
 
 @app.get("/t/{table_id:int}", include_in_schema=False)
 @app.get("/t/{table_id:int}/", include_in_schema=False)
-async def customer_page(table_id: BodyID):
-    return frontend_file("customer")
+async def customer_page(table_id: BodyID, request: Request):
+    response = frontend_file("customer")
+    if security.enabled() and not security.customer_session(request,table_id):
+        with db.transaction() as conn:
+            if not conn.execute('SELECT 1 FROM tables WHERE id=?',(table_id,)).fetchone():
+                raise HTTPException(404,'Table not found')
+        security.set_cookie(response,request,security.CUSTOMER_COOKIE,f'{table_id}:{security.secrets.token_urlsafe(24)}')
+        response.headers['Cache-Control']='no-store'
+    return response
 
 
 @app.get("/staff", include_in_schema=False)

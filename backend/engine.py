@@ -94,9 +94,17 @@ def save_order(conn, order):
                  (order["status"],json.dumps(order),order["id"]))
     return order
 
-def place(conn, request):
-    previous=conn.execute("SELECT data FROM orders WHERE idempotency_key=?", (request.idempotency_key,)).fetchone()
-    if previous: return json.loads(previous["data"]),False
+def place(conn, request, customer_session=None):
+    previous=conn.execute("SELECT data,customer_session FROM orders WHERE idempotency_key=?", (request.idempotency_key,)).fetchone()
+    if previous:
+        existing=json.loads(previous['data'])
+        def fingerprint(items):
+            totals=defaultdict(int)
+            for item in items: totals[(item['menu_item_id'],item['course_no'])]+=item['qty']
+            return dict(totals)
+        if previous['customer_session'] != customer_session or existing['table_id'] != request.table_id or fingerprint(existing['items']) != fingerprint([i.model_dump() for i in request.items]):
+            raise DomainError(409,{'error':'idempotency_conflict'})
+        return existing,False
     if not conn.execute("SELECT 1 FROM tables WHERE id=?", (request.table_id,)).fetchone():
         missing("Table not found")
     dishes={d["id"]:d for d in menu(conn)}
@@ -126,8 +134,8 @@ def place(conn, request):
         items.append({"menu_item_id":d["id"],"name":d["name"],"qty":entry.qty,"unit_price":d["price"],"course_no":entry.course_no})
         for i,q in recipes[d["id"]].items(): reservations[(entry.course_no,i)]+=q*entry.qty
     stamp=now()
-    cursor=conn.execute("INSERT INTO orders(table_id,idempotency_key,status,created_at,data) VALUES (?,?,?,?,?)",
-                          (request.table_id,request.idempotency_key,"placed",stamp,"{}"))
+    cursor=conn.execute("INSERT INTO orders(table_id,idempotency_key,status,created_at,data,customer_session) VALUES (?,?,?,?,?,?)",
+                          (request.table_id,request.idempotency_key,"placed",stamp,"{}",customer_session))
     order={"id":cursor.lastrowid,"table_id":request.table_id,"status":"placed","created_at":stamp,
            **gst_breakup(sum(i["qty"]*i["unit_price"] for i in items)),"paid_at":None,"items":items,
            "courses":[{"course_no":n,"status":"held","fired_at":None,"ready_at":None,"hints":[]} for n in sorted({i["course_no"] for i in items})]}

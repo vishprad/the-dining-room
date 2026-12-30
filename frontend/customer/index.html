@@ -129,6 +129,7 @@
   .fire:disabled { background: var(--off); }
   .dismiss { border: 0; background: none; color: var(--muted); text-decoration: underline; font-size: 13px; padding: 0; }
   .notice { background: #e8f5e9; color: #1b5e20; border-radius: 10px; padding: 12px; margin-top: 12px; font-weight: 600; }
+  .eta { color: var(--muted); font-size: 12px; margin: 4px 0; }
 </style>
 </head>
 <body>
@@ -302,7 +303,7 @@ async function api(path, options = {}) {
 
 async function loadMenu() {
   if (USE_MOCK) return structuredClone(MOCK_MENU);
-  return await api("/menu");
+  return await api("/menu?include_eta=true");
 }
 
 // Mock version of POST /api/orders, so the cart can be tested without P2's backend.
@@ -495,6 +496,12 @@ function addControl(d, soldOutLabel) {
     </span>`;
 }
 
+function etaLabel(d) {
+  if (state.menuOffline || !d.available) return "";
+  if (d.eta_status === "uncertain") return '<div class="eta">Kitchen timing uncertain</div>';
+  if (d.eta_status === "estimated" && Number.isFinite(d.estimated_wait_min)) return `<div class="eta">Est. ${d.estimated_wait_min} min for 1 serving</div>`;
+  return "";
+}
 function dishHtml(d) {
   const spice = d.spice > 0 ? `<span class="spice" title="Spice ${d.spice}/3">${"🌶".repeat(d.spice)}</span>` : "";
   return `
@@ -504,7 +511,7 @@ function dishHtml(d) {
           <span class="diet ${d.is_veg ? "veg" : "nonveg"}" title="${d.is_veg ? "Vegetarian" : "Non-vegetarian"}"></span>
           <span class="dish-name">${escapeHtml(d.name)}</span>
         </div>
-        <div class="desc">${escapeHtml(d.description)}</div>
+        <div class="desc">${escapeHtml(d.description)}</div>${etaLabel(d)}
         <div class="meta"><span class="price">₹${d.price}</span>${spice}${stockLabel(d)}</div>
       </div>
       ${addControl(d, "—")}
@@ -630,7 +637,7 @@ function renderRecs() {
         <span class="diet ${d.is_veg ? "veg" : "nonveg"}"></span>
         <div class="rec-body">
           <div class="dish-name">${escapeHtml(d.name)} <span class="price">· ₹${d.price}</span></div>
-          <div class="rec-reason">${escapeHtml(rec.reason)}</div>
+          <div class="rec-reason">${escapeHtml(rec.reason)}</div>${etaLabel(d)}
         </div>
         ${addControl(d, "Sold out")}
       </div>`;
@@ -868,9 +875,17 @@ $("placeOrder").addEventListener("click", async () => {
 });
 
 /* ===================== 7. START ===================== */
+let menuGeneration = 0;
 async function refreshMenu() {
-  try { state.menu = await loadMenu(); state.menuOffline = false; }
-  catch (e) { state.menuOffline = true; console.warn("Kitchen menu unavailable", e); }
+  const generation = ++menuGeneration;
+  try {
+    const menu = await loadMenu();
+    if (generation !== menuGeneration) return;
+    state.menu = menu; state.menuOffline = false;
+  } catch (e) {
+    if (generation !== menuGeneration) return;
+    state.menuOffline = true; console.warn("Kitchen menu unavailable", e);
+  }
   renderHeader(); renderMenu(); renderCart(); renderRecs();
 }
 

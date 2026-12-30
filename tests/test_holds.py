@@ -109,3 +109,24 @@ def test_reset_clears_holds(client):
     hold(client, A, [(1, 3)])
     client.post("/api/reset")
     assert dish(client, 1, B)["servings_left"] == 3
+
+
+def test_protected_cart_cannot_be_impersonated(client, monkeypatch):
+    monkeypatch.setenv("RESTAURANT_STAFF_PASSWORD", "test-only")
+    assert hold(client, A, [(1, 3)]).status_code == 403
+    assert client.get("/t/1").status_code == 200
+    assert hold(client, A, [(1, 3)], table=2).status_code == 403
+    assert hold(client, A, [(1, 3)]).status_code == 200
+    with TestClient(app) as other:
+        assert other.get("/t/1").status_code == 200
+        assert dish(other, 1, A)["servings_left"] == 0
+        assert hold(other, A, []).status_code == 200
+        assert dish(other, 1, A)["servings_left"] == 0
+        assert order(other, A, [(1, 1)], "blocked").status_code == 409
+    assert order(client, A, [(1, 3)], "owned").status_code == 201
+
+
+def test_card_and_customer_photos(client):
+    assert client.get("/card/4").status_code == 200
+    assert client.get("/card/999").status_code == 404
+    assert client.get("/frontend/customer/img/dish-1.jpg").headers["content-type"] == "image/jpeg"

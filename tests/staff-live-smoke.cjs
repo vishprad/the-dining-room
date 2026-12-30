@@ -26,7 +26,7 @@ function customerElement(id) {
 }
 let customerDisconnected=false;
 const customerSource=fs.readFileSync('frontend/customer/index.html','utf8').match(/<script>([\s\S]*?)<\/script>/)[1].split('\nrenderChips();\nrefreshMenu();')[0];
-const customer=vm.createContext({document:{getElementById:customerElement},location:{pathname:'/t/4',search:''},URLSearchParams,console:{...console,warn(){}},fetch:(url,opts)=>customerDisconnected?Promise.reject(new Error('offline')):fetch(base+url,opts),setInterval:()=>0,localStorage:{getItem:()=>null},structuredClone});
+const customer=vm.createContext({window:{},document:{getElementById:customerElement, addEventListener(){}, visibilityState:"visible"},location:{pathname:'/t/4',search:''},URLSearchParams,console:{...console,warn(){}},fetch:(url,opts)=>customerDisconnected?Promise.reject(new Error('offline')):fetch(base+url,opts),setInterval:()=>0,setTimeout:()=>0,clearTimeout(){},localStorage:{getItem:()=>null,setItem(){},removeItem(){}},structuredClone});
 vm.runInContext(customerSource,customer);
 const customerEval=code=>vm.runInContext(code,customer);
 

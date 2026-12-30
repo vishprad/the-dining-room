@@ -32,8 +32,27 @@
   main { padding: 8px 16px 120px; max-width: 640px; margin: 0 auto; }
   h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
        margin: 22px 0 8px; }
-  .dish { display: flex; gap: 12px; background: var(--card); border: 1px solid var(--line);
-          border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+  .dish { display: flex; gap: 12px; align-items: center; background: var(--card); border: 1px solid var(--line);
+          border-radius: 16px; padding: 12px; margin-bottom: 12px;
+          box-shadow: 0 1px 2px rgba(60,40,20,.05), 0 4px 14px rgba(60,40,20,.06); }
+  /* Dish picture tile: emoji on a warm colour per category (no downloads, works offline) */
+  .tile { width: 68px; height: 68px; flex: none; border-radius: 14px; display: flex; align-items: center;
+          justify-content: center; font-size: 36px; line-height: 1; background: var(--tile, #f6e7d8); }
+  .tile.starter { --tile: linear-gradient(135deg, #ffe3c7, #ffc9a3); }
+  .tile.main    { --tile: linear-gradient(135deg, #ffd9b0, #f7b98a); }
+  .tile.bread   { --tile: linear-gradient(135deg, #f6e7c8, #ead2a2); }
+  .tile.rice    { --tile: linear-gradient(135deg, #fff3cf, #f3df9e); }
+  .tile.dessert { --tile: linear-gradient(135deg, #ffdbe4, #f9b8c8); }
+  .tile { overflow: hidden; }
+  .credits { font-size: 11px; color: var(--muted); text-align: center; margin: 24px 0 0; }
+  .credits a { color: inherit; }
+  .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .dish.off .tile { filter: grayscale(1); }
+  /* Welcome banner */
+  .welcome { margin: 14px 0 4px; padding: 16px 18px; border-radius: 18px; color: #fff;
+             background: linear-gradient(135deg, #b4441c, #d9822b); box-shadow: 0 6px 18px rgba(180,68,28,.25); }
+  .welcome h2 { margin: 0; font-size: 20px; color: #fff; text-transform: none; letter-spacing: 0; }
+  .welcome p { margin: 4px 0 0; font-size: 14px; opacity: .92; }
   .dish.off { opacity: .55; }
   .dish-body { flex: 1; min-width: 0; }
   .name-row { display: flex; align-items: center; gap: 8px; }
@@ -41,10 +60,13 @@
           display: inline-flex; align-items: center; justify-content: center; }
   .diet::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .diet.veg { color: var(--veg); } .diet.nonveg { color: var(--nonveg); }
+  /* India's official marks: veg = green square + dot, non-veg = brown/red square + triangle */
+  .diet.nonveg::after { width: 0; height: 0; border-radius: 0; background: none;
+                        border-left: 4px solid transparent; border-right: 4px solid transparent; border-bottom: 7px solid currentColor; }
   .dish-name { font-weight: 600; font-size: 16px; }
   .desc { color: var(--muted); font-size: 13px; margin: 4px 0 6px; }
   .meta { font-size: 13px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .price { font-weight: 600; }
+  .price { font-weight: 700; font-size: 15px; }
   .spice { letter-spacing: -2px; }
   .stock-low { color: var(--warn); font-weight: 600; }
   .held { color: var(--muted, #555); margin-top: 4px; }
@@ -146,6 +168,8 @@
 </header>
 
 <main>
+  <div class="welcome" id="welcome"><h2 id="welcomeTitle">Welcome</h2>
+    <p>Order from your phone. We only show what the kitchen can cook right now.</p></div>
   <div id="notice" class="notice" hidden></div>
   <div id="error" class="error" hidden></div>
 
@@ -168,6 +192,8 @@
     <div id="recs"></div>
   </section>
   <div id="menu"></div>
+  <p class="credits">Dish photos are illustrative, free-licence images (CC BY / BY-SA).
+    <a href="/frontend/customer/img/CREDITS.md" target="_blank" rel="noopener">Photo credits</a></p>
 </main>
 
 <!-- Bottom bar: visible only when the cart has items -->
@@ -239,7 +265,7 @@ const fmtPaise = (p, sign = false) => (sign && p > 0 ? "+" : p < 0 ? "−" : "")
 
 // Display order and labels for menu sections.
 const CATEGORIES = [
-  ["starter", "Starters"], ["main", "Mains"], ["bread", "Breads"],
+  ["starter", "Starters"], ["main", "Mains"], ["rice", "Rice"], ["bread", "Breads"],
   ["dessert", "Desserts"], ["drink", "Drinks"],
 ];
 
@@ -525,10 +551,32 @@ function etaLabel(d) {
   if (d.eta_status === "estimated" && Number.isFinite(d.estimated_wait_min)) return `<div class="eta">Est. ${d.estimated_wait_min} min for 1 serving</div>`;
   return "";
 }
+// Picture for each dish (emoji), by name first, then by category.
+const DISH_ART = [
+  [/paneer tikka/i, "🧀"], [/butter masala|paneer/i, "🍛"], [/roti|naan|paratha/i, "🫓"],
+  [/kebab/i, "🥬"], [/chicken tikka/i, "🍢"], [/chicken biryani/i, "🍗"], [/biryani/i, "🥘"],
+  [/dal/i, "🥣"], [/rice/i, "🍚"], [/gulab|jamun/i, "🍮"], [/papad/i, "🥙"],
+];
+const CATEGORY_ART = { starter: "🍢", main: "🍛", bread: "🫓", rice: "🍚", dessert: "🍨" };
+// Real photos (free licences, credited in img/CREDITS.md), by dish id. Stored with the
+// page, so they work offline on the hotspot. Dishes without one keep their emoji.
+const DISH_PHOTOS = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+function dishTile(d) {
+  const emoji = dishArt(d);
+  if (!DISH_PHOTOS.has(d.id)) return emoji;
+  // If the photo fails to load, swap back to the emoji, so there's never a broken image.
+  return `<img src="/frontend/customer/img/dish-${d.id}.jpg" alt="" loading="lazy" data-emoji="${emoji}"
+            onerror="this.replaceWith(this.dataset.emoji)">`;
+}
+function dishArt(d) {
+  return DISH_ART.find(([re]) => re.test(d.name))?.[1] || CATEGORY_ART[d.category] || "🍽";
+}
+
 function dishHtml(d) {
   const spice = d.spice > 0 ? `<span class="spice" title="Spice ${d.spice}/3">${"🌶".repeat(d.spice)}</span>` : "";
   return `
     <div class="dish ${d.available ? "" : "off"}">
+      <div class="tile ${escapeHtml(d.category)}" aria-hidden="true">${dishTile(d)}</div>
       <div class="dish-body">
         <div class="name-row">
           <span class="diet ${d.is_veg ? "veg" : "nonveg"}" title="${d.is_veg ? "Vegetarian" : "Non-vegetarian"}"></span>
@@ -557,6 +605,9 @@ function renderMenu() {
 
 function renderHeader() {
   $("tableTag").textContent = `Table ${TABLE_ID}`;
+  const h = new Date().getHours();
+  const part = h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+  $("welcomeTitle").textContent = `${part}, Table ${TABLE_ID} 👋`;
   $("modeBadge").hidden = !USE_MOCK && !state.menuOffline;
   $("modeBadge").textContent = USE_MOCK ? "Demo data (isolated rehearsal)" : "Kitchen disconnected — reconnecting";
 }

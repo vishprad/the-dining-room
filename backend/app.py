@@ -34,7 +34,7 @@ async def access_control(request: Request, call_next):
     if security.enabled():
         if path.startswith('/api/'):
             import re
-            public = (method=='GET' and path=='/api/menu') or (method=='POST' and path in ('/api/recommend','/api/orders')) or (method=='GET' and re.fullmatch(r'/api/orders/\d+',path)) or (method=='POST' and re.fullmatch(r'/api/orders/\d+/courses/\d+/fire',path))
+            public = (method=='GET' and path=='/api/menu') or (method=='PUT' and path=='/api/holds') or (method=='POST' and path in ('/api/recommend','/api/orders')) or (method=='GET' and re.fullmatch(r'/api/orders/\d+',path)) or (method=='POST' and re.fullmatch(r'/api/orders/\d+/courses/\d+/fire',path))
             if not public and not security.staff_session(request):
                 return JSONResponse({'error':'staff_auth_required'},status_code=401)
         elif not (path.startswith(('/t/','/customer/','/shared/','/frontend/customer/','/frontend/shared/'))):
@@ -77,8 +77,12 @@ def _safe_json(value):
 async def validation_error(request: Request, exc: RequestValidationError):
     return JSONResponse(status_code=422, content={"detail": _safe_json(jsonable_encoder(exc.errors()))})
 
+# A cart's random id, made by the customer's browser (one per table per phone).
+HolderID = Annotated[str, Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
+
 class RecommendRequest(BaseModel):
     query: str = Field(min_length=1, max_length=1000)
+    holder: HolderID | None = None
 
 class CartItem(BaseModel):
     menu_item_id: BodyID
@@ -89,6 +93,16 @@ class OrderRequest(BaseModel):
     table_id: BodyID
     idempotency_key: str = Field(min_length=1, max_length=128)
     items: list[CartItem] = Field(min_length=1, max_length=100)
+    holder: HolderID | None = None
+
+class HoldItem(BaseModel):
+    menu_item_id: BodyID
+    qty: int = Field(ge=0, le=100)
+
+class HoldRequest(BaseModel):
+    holder: HolderID
+    table_id: BodyID
+    items: list[HoldItem] = Field(max_length=100)
 
 class CourseStatus(BaseModel):
     status: Literal["preparing", "ready", "served"]
@@ -115,9 +129,16 @@ class ScenarioRequest(BaseModel):
     quantity: int = Field(default=1, ge=1, le=10)
 
 @app.get("/api/menu")
-def get_menu(include_eta: bool=False):
+def get_menu(include_eta: bool=False, holder: HolderID | None = None):
+    # A customer passes their cart id: stock in OTHER carts is shown as reserved.
+    counted = holder is not None
     with db.transaction() as conn:
-        return copilot.menu_with_eta(conn) if include_eta else engine.menu(conn)
+        return copilot.menu_with_eta(conn, holder=holder, count_holds=counted) if include_eta else engine.menu(conn, holder, counted)
+
+@app.put("/api/holds")
+def put_holds(request: HoldRequest):
+    with db.transaction(write=True) as conn:
+        return engine.set_holds(conn, request.holder, request.table_id, [(i.menu_item_id, i.qty) for i in request.items])
 
 @app.get('/api/copilot/forecast')
 def inventory_forecast():
@@ -134,7 +155,7 @@ def simulate_scenario(request: ScenarioRequest):
 @app.post("/api/recommend")
 def recommend(request: RecommendRequest):
     with db.transaction() as conn:
-        return recommend_dishes(request.query, engine.menu(conn))
+        return recommend_dishes(request.query, engine.menu(conn, request.holder, count_holds=True))
 
 @app.post("/api/orders", status_code=201)
 def place_order(request: OrderRequest, http_request: Request):
@@ -144,7 +165,7 @@ def place_order(request: OrderRequest, http_request: Request):
         if not owner:
             raise HTTPException(403,'Open the correct table menu first')
     with db.transaction(write=True) as conn:
-        order, created = engine.place(conn,request,customer_session=owner)
+        order, created = engine.place(conn,request,customer_session=owner,holder=request.holder)
     return JSONResponse(status_code=201 if created else 200,content=order)
 
 @app.get("/api/orders")

@@ -47,6 +47,7 @@
   .price { font-weight: 600; }
   .spice { letter-spacing: -2px; }
   .stock-low { color: var(--warn); font-weight: 600; }
+  .held { color: var(--muted, #555); margin-top: 4px; }
   .stock-out { color: var(--nonveg); font-weight: 600; }
   .add { align-self: center; border: 0; border-radius: 10px; padding: 10px 16px; font-size: 15px;
          font-weight: 600; background: var(--brand); color: var(--brand-ink); min-width: 72px; }
@@ -183,6 +184,7 @@
   </div>
   <p class="hint">Course 1 is cooked first. Later courses wait until you tap "Start next course".</p>
   <div id="cartLines"></div>
+  <p class="hint held" id="heldNote" hidden>🔒 Held for you while this page is open. If you leave, it's released after 3 minutes.</p>
   <div id="sheetBill"></div>
   <div id="placeError" class="error" hidden></div>
   <button class="place" id="placeOrder">Place order</button>
@@ -203,6 +205,23 @@ const TABLE_ID = (() => {
 let USE_MOCK = new URLSearchParams(location.search).get("mock") === "1";
 
 const POLL_MS = 2000; // menu availability refresh (contract: poll every 2 s)
+
+/* CART HOLDS. Adding a dish to the cart keeps its ingredients for this phone for
+   3 minutes (server side, PUT /api/holds). Other tables see those servings as
+   "reserved". While this page is open and visible we renew the hold every 30 s;
+   if the customer leaves, it runs out and the food goes back to everyone.
+   HOLDER is this phone's random cart id for this table, kept across refreshes. */
+const HOLD_RENEW_MS = 30000;
+const HOLDER = (() => {
+  const k = `holder:${TABLE_ID}`;
+  let h = localStorage.getItem(k);
+  if (!h) {
+    h = (window.crypto?.getRandomValues ? [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, "0")).join("")
+                                        : Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
+    localStorage.setItem(k, h);
+  }
+  return h;
+})();
 
 /* GST (CONTRACT.md "Money and GST"). Prices exclude GST; 5% = CGST 2.5% + SGST 2.5%.
    Integers only (rupees and paise), round half up, tax on the whole subtotal.
@@ -304,7 +323,7 @@ async function api(path, options = {}) {
 
 async function loadMenu() {
   if (USE_MOCK) return structuredClone(MOCK_MENU);
-  return await api("/menu?include_eta=true");
+  return await api(`/menu?include_eta=true&holder=${HOLDER}`); // holder: stock in other carts shows as reserved
 }
 
 // Mock version of POST /api/orders, so the cart can be tested without P2's backend.
@@ -428,7 +447,7 @@ function mockRecommend(query, menu) {
 async function getRecommendations(query) {
   if (USE_MOCK) return mockRecommend(query, state.menu);
   try {
-    return await api("/recommend", { method: "POST", body: JSON.stringify({ query }) });
+    return await api("/recommend", { method: "POST", body: JSON.stringify({ query, holder: HOLDER }) });
   } catch (e) {
     throw e;
   }
@@ -477,8 +496,9 @@ function renderChips() {
 }
 
 function stockLabel(d) {
-  if (!d.available) return `<span class="stock-out">Sold out</span>`;
-  if (d.servings_left <= 3) return `<span class="stock-low">Only ${d.servings_left} left</span>`;
+  const reserved = d.reserved_elsewhere > 0; // other tables have some in their carts
+  if (!d.available) return reserved ? `<span class="stock-out">Reserved · may free up soon</span>` : `<span class="stock-out">Sold out</span>`;
+  if (d.servings_left <= 3) return `<span class="stock-low">Only ${d.servings_left} left${reserved ? " · others are ordering" : ""}</span>`;
   return "";
 }
 
@@ -552,6 +572,7 @@ function renderCart() {
 
   $("sheetTable").textContent = TABLE_ID;
   // Estimated breakdown; the cashier's bill (from the server) is the final word.
+  $("heldNote").hidden = !(state.holdOk && count > 0);
   $("sheetBill").innerHTML = count === 0 ? "" : `
     <div class="bill-row"><span>Subtotal</span><span>${bill.subtotal.toFixed(2)}</span></div>
     <div class="bill-row"><span>CGST 2.5%</span><span>${fmtPaise(bill.cgst_paise)}</span></div>
@@ -561,6 +582,8 @@ function renderCart() {
     <div class="bill-fine">Includes 5% GST. No service charge. Your final bill comes from the cashier.</div>`;
   // Show cart lines sorted by course, so the customer sees the order in which food will come.
   const issues = cartIssues();
+  // The other table released it: drop the "another table reserved" message too.
+  if (!Object.keys(issues).length && $("placeError").textContent === HOLD_TAKEN_MSG) showError("placeError", "");
   const lines = [...state.cart].sort((a, b) => a[1].course_no - b[1].course_no);
   $("cartLines").innerHTML = lines.map(([id, line]) => {
     const d = dishById(id);
@@ -577,7 +600,7 @@ function renderCart() {
             ${[1, 2, 3].map(n => `<option value="${n}" ${n === line.course_no ? "selected" : ""}>${COURSE_LABELS[n]}</option>`).join("")}
           </select>
         </div>
-        ${max !== undefined ? `<div class="short-msg">${max === 0 ? "Sold out — please remove it" : `Only ${max} left — please reduce`}</div>` : ""}
+        ${max !== undefined ? `<div class="short-msg">${max === 0 ? (d.reserved_elsewhere > 0 ? "Reserved by another table — please remove it" : "Sold out — please remove it") : `Only ${max} left — please reduce`}</div>` : ""}
       </div>`;
   }).join("") || `<div class="empty">Your order is empty.</div>`;
 
@@ -792,7 +815,48 @@ function changeQty(id, delta) {
   delete state.shortfalls[id]; // the customer is fixing this line
   cartChanged();
   renderMenu(); renderCart(); renderRecs();
+  scheduleHoldSync();
 }
+
+/* ----- Cart holds ----- */
+let holdTimer = null, holdGeneration = 0;
+const HOLD_TAKEN_MSG = "Another table just reserved some of this. Please adjust the highlighted items.";
+function holdPayload() {
+  return { holder: HOLDER, table_id: TABLE_ID,
+           items: [...state.cart].map(([id, l]) => ({ menu_item_id: id, qty: l.qty })) };
+}
+// Taps come quickly (+ + +), so wait 250 ms and send the final cart once.
+function scheduleHoldSync() {
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(syncHolds, 250);
+}
+async function syncHolds() {
+  if (USE_MOCK) return;
+  const generation = ++holdGeneration;
+  try {
+    const res = await api("/holds", { method: "PUT", body: JSON.stringify(holdPayload()) });
+    if (generation !== holdGeneration) return; // a newer cart change already went out
+    // Another table got there first. We don't store the numbers: the live menu
+    // (which counts other carts' holds) already marks the line, and the mark
+    // clears by itself if that table lets go.
+    const taken = res.shortfalls.some(s => state.cart.has(s.menu_item_id));
+    state.holdOk = res.items.length > 0;
+    if (taken) showError("placeError", HOLD_TAKEN_MSG);
+    await refreshMenu();
+  } catch (e) {
+    // Not fatal: the order is still stock-checked when placed. Just stop claiming a hold.
+    state.holdOk = false; renderCart();
+    console.warn("Couldn't reserve the cart", e);
+  }
+}
+// Keep the hold alive while the customer is looking at the page.
+setInterval(() => {
+  if (state.cart.size && document.visibilityState === "visible" && !state.placing) syncHolds();
+}, HOLD_RENEW_MS);
+// Coming back to the page (phone unlocked): renew straight away and re-check.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && state.cart.size) syncHolds();
+});
 
 $("status").addEventListener("click", e => {
   const btn = e.target.closest("#fireBtn");
@@ -856,6 +920,7 @@ $("placeOrder").addEventListener("click", async () => {
   const payload = {
     table_id: TABLE_ID,
     idempotency_key: state.idempotencyKey,
+    holder: HOLDER, // lets the server use the stock this cart is holding
     items: [...state.cart].map(([id, l]) => ({ menu_item_id: id, qty: l.qty, course_no: l.course_no })),
   };
 
@@ -863,7 +928,7 @@ $("placeOrder").addEventListener("click", async () => {
     const order = await placeOrder(payload);
     // Remember the order so the status survives a page refresh on the phone.
     localStorage.setItem(`order:${TABLE_ID}`, String(order.id));
-    state.cart.clear(); state.shortfalls = {}; state.idempotencyKey = null;
+    state.cart.clear(); state.shortfalls = {}; state.idempotencyKey = null; state.holdOk = false; // the hold became the order
     state.order = order; state.recs = null;
     closeCart();
     renderStatus(); renderRecs();

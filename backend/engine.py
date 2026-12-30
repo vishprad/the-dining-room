@@ -1,5 +1,6 @@
 """Recipe-aware inventory and transactional order lifecycle."""
 import json
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from math import floor
@@ -7,6 +8,8 @@ from math import floor
 from . import db
 
 GST_RATE_BP = 500  # Demo contract, configurable in one place.
+HOLD_SECONDS = 180      # a cart hold lasts 3 minutes unless the customer renews it
+MAX_HELD_PER_DISH = 6   # one cart can't hold more than this of a dish (stops blocking the menu)
 
 def gst_breakup(subtotal):
     tax = (subtotal * 100 * (GST_RATE_BP // 2) + 5000) // 10000
@@ -29,15 +32,32 @@ def invalid(old, new):
 def now():
     return datetime.now(timezone.utc).isoformat()
 
-def menu(conn):
+def held_ingredients(conn, exclude_holder=None):
+    """Ingredient amounts held in active carts, except `exclude_holder`'s own cart.
+    Holds are per dish, but two dishes can share an ingredient (paneer), so we
+    always reason in ingredients: 2 Paneer Tikka in a cart holds 300 g of paneer."""
+    rows = conn.execute("""
+      SELECT r.ingredient_id AS id, SUM(h.qty * r.qty) AS held FROM cart_holds h
+      JOIN recipes r ON r.menu_id = h.menu_item_id
+      WHERE h.expires_at > ? AND h.holder IS NOT ?
+      GROUP BY r.ingredient_id
+    """, (time.time(), exclude_holder)).fetchall()
+    return {r["id"]: r["held"] for r in rows}
+
+def menu(conn, holder=None, count_holds=False):
+    """Menu with live servings_left. With count_holds, stock held in OTHER carts is
+    not available to this viewer; `reserved_elsewhere` says how many servings that is."""
+    held = held_ingredients(conn, holder) if count_holds else {}
     result = []
     for row in conn.execute("SELECT * FROM menu ORDER BY id"):
         item = json.loads(row["data"])
         requirements = conn.execute("""
-          SELECT i.name, i.qty AS remaining, r.qty AS needed FROM recipes r
+          SELECT i.id, i.name, i.qty AS remaining, r.qty AS needed FROM recipes r
           JOIN ingredients i ON i.id=r.ingredient_id WHERE r.menu_id=?
         """, (row["id"],)).fetchall()
-        left = min((floor(r["remaining"]/r["needed"]) for r in requirements), default=0)
+        physical = min((floor(r["remaining"]/r["needed"]) for r in requirements), default=0)
+        left = min((floor(max(0, r["remaining"] - held.get(r["id"], 0))/r["needed"]) for r in requirements), default=0)
+        if count_holds: item["reserved_elsewhere"] = physical - left
         names = [r["name"].lower() for r in requirements]
         allergens = set(item.get("allergens", []))
         if allergens.intersection({"milk", "dairy"}) or set(names).intersection({"milk", "paneer", "butter"}):
@@ -94,7 +114,7 @@ def save_order(conn, order):
                  (order["status"],json.dumps(order),order["id"]))
     return order
 
-def place(conn, request, customer_session=None):
+def place(conn, request, customer_session=None, holder=None):
     previous=conn.execute("SELECT data,customer_session FROM orders WHERE idempotency_key=?", (request.idempotency_key,)).fetchone()
     if previous:
         existing=json.loads(previous['data'])
@@ -108,7 +128,9 @@ def place(conn, request, customer_session=None):
     if not conn.execute("SELECT 1 FROM tables WHERE id=?", (request.table_id,)).fetchone():
         missing("Table not found")
     dishes={d["id"]:d for d in menu(conn)}
-    remaining={r["id"]:r["qty"] for r in conn.execute("SELECT id,qty FROM ingredients")}
+    # Stock held in other customers' carts is not ours to order; our own hold is.
+    others=held_ingredients(conn, holder)
+    remaining={r["id"]:r["qty"]-others.get(r["id"],0) for r in conn.execute("SELECT id,qty FROM ingredients")}
     recipes=defaultdict(dict)
     for r in conn.execute("SELECT * FROM recipes"):
         recipes[r["menu_id"]][r["ingredient_id"]]=r["qty"]
@@ -143,7 +165,44 @@ def place(conn, request, customer_session=None):
         conn.execute("UPDATE ingredients SET qty=qty-? WHERE id=?", (qty,i))
         conn.execute("INSERT INTO reservations VALUES (?,?,?,?)", (order["id"],course,i,qty))
     conn.execute("UPDATE tables SET status='occupied' WHERE id=?", (request.table_id,))
+    if holder: conn.execute("DELETE FROM cart_holds WHERE holder=?", (holder,))  # the hold became a real order
     return save_order(conn,order),True
+
+def set_holds(conn, holder, table_id, items):
+    """Replace this cart's holds with `items` ([(menu_item_id, qty)]) in one locked step.
+    Each dish gets as much as is free (stock minus other carts' holds, capped per dish);
+    anything that didn't fit comes back in `shortfalls`. Calling it again renews the timer;
+    an empty list releases everything."""
+    if not conn.execute("SELECT 1 FROM tables WHERE id=?", (table_id,)).fetchone():
+        missing("Table not found")
+    conn.execute("DELETE FROM cart_holds WHERE expires_at <= ?", (time.time(),))
+    dishes = {d["id"]: d for d in menu(conn)}
+    others = held_ingredients(conn, holder)
+    remaining = {r["id"]: r["qty"] - others.get(r["id"], 0) for r in conn.execute("SELECT id,qty FROM ingredients")}
+    recipes = defaultdict(dict)
+    for r in conn.execute("SELECT * FROM recipes"):
+        recipes[r["menu_id"]][r["ingredient_id"]] = r["qty"]
+    wanted = defaultdict(int)
+    for menu_item_id, qty in items:
+        if menu_item_id not in dishes: missing("Menu item not found")
+        wanted[menu_item_id] += qty
+    held, shortfalls = [], []
+    for id, qty in wanted.items():
+        if qty <= 0: continue
+        recipe = recipes[id]
+        free = min((floor(max(0, remaining[i])/q) for i, q in recipe.items()), default=0) if dishes[id]["available"] else 0
+        got = min(qty, free, MAX_HELD_PER_DISH)
+        if got < qty:
+            shortfalls.append({"menu_item_id": id, "name": dishes[id]["name"], "requested": qty, "max_available": got,
+                               "reason": "limit" if got == MAX_HELD_PER_DISH and free > got else "stock"})
+        if got > 0:
+            for i, q in recipe.items(): remaining[i] -= q * got
+            held.append({"menu_item_id": id, "qty": got})
+    expires = time.time() + HOLD_SECONDS
+    conn.execute("DELETE FROM cart_holds WHERE holder=?", (holder,))
+    conn.executemany("INSERT INTO cart_holds VALUES (?,?,?,?,?)",
+                     [(holder, table_id, h["menu_item_id"], h["qty"], expires) for h in held])
+    return {"items": held, "shortfalls": shortfalls, "expires_in": HOLD_SECONDS if held else 0}
 
 def course_for(order, n):
     for c in order["courses"]:

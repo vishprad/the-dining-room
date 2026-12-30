@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS orders (
  idempotency_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
  created_at TEXT NOT NULL, data TEXT NOT NULL, customer_session TEXT
 );
+-- Cart holds: dishes in a customer's cart, kept for them for a few minutes.
+-- Stored per dish; stock maths turns them into ingredient amounts (see engine.held_ingredients).
+CREATE TABLE IF NOT EXISTS cart_holds (
+ holder TEXT NOT NULL, table_id INTEGER NOT NULL REFERENCES tables(id),
+ menu_item_id INTEGER NOT NULL REFERENCES menu(id), qty INTEGER NOT NULL CHECK(qty > 0),
+ expires_at REAL NOT NULL, PRIMARY KEY(holder, menu_item_id)
+);
 CREATE TABLE IF NOT EXISTS reservations (
  order_id INTEGER REFERENCES orders(id), course_no INTEGER NOT NULL,
  ingredient_id INTEGER REFERENCES ingredients(id), qty REAL NOT NULL CHECK(qty > 0),
@@ -75,6 +82,6 @@ def initialize():
 
 def reset():
     with transaction(write=True) as conn:
-        for table in ("reservations", "orders", "recipes", "menu", "ingredients", "tables"):
+        for table in ("cart_holds", "reservations", "orders", "recipes", "menu", "ingredients", "tables"):
             conn.execute(f"DELETE FROM {table}")
         seed(conn)

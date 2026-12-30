@@ -58,10 +58,10 @@ def minutes(value, at):
     return max(0, ceil((kitchen.parse(value)-at).total_seconds()/60)) if value else None
 
 
-def menu_with_eta(conn, at=None):
+def menu_with_eta(conn, at=None, holder=None, count_holds=False):
     at = at or kitchen.clock()
     rows = kitchen.courses(conn)
-    menu = engine.menu(conn)
+    menu = engine.menu(conn, holder, count_holds)
     for dish in menu:
         eta = None
         if dish['available']:

@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Staff · The Dining Room</title>
+<!--
+  Staff screen (kitchen + manager + cashier). Served by the backend at /staff.
+  One self-contained file: no build step, no CDN, works offline.
+  Talks to /api/* (CONTRACT.md). If the backend isn't running, it uses built-in
+  demo data with a "Demo data" badge, so it can be built and rehearsed alone.
+  Sized for a laptop on a projector: big type, high contrast.
+-->
+<style>
+  :root {
+    --bg: #f6f3ee; --card: #fff; --ink: #1d1a16; --muted: #6b6258; --line: #e2dacd;
+    --brand: #b4441c; --ok: #1b7a32; --warn: #a15c00; --bad: #b3261e; --off: #a39a8f;
+    --new: #fff0e8; --cook: #fff6e0; --hold: #eef1f4; --ready: #e8f6ec;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }  /* so display:flex panels still hide */
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); font-size: 16px; }
+  button { font: inherit; cursor: pointer; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 20px; background: var(--ink); color: #fff; }
+  header h1 { font-size: 20px; margin: 0; white-space: nowrap; }
+  header .sub { color: #cfc6ba; font-size: 14px; }
+  header .spacer { flex: 1; }
+  .badge { background: #ffd27a; color: #3a2600; font-size: 13px; font-weight: 700; border-radius: 6px; padding: 3px 8px; }
+  .hbtn { white-space: nowrap; border: 1px solid #5a534b; background: #2c2824; color: #fff; border-radius: 8px; padding: 8px 12px; font-size: 14px; }
+  .hbtn.confirm { background: var(--bad); border-color: var(--bad); }
+
+  .wrap { display: grid; grid-template-columns: 1fr 380px; gap: 16px; padding: 16px 20px; align-items: start; }
+  @media (max-width: 1100px) { .wrap { grid-template-columns: 1fr; } }
+
+  /* ---- Order board ---- */
+  .board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .col { background: #ece6dc; border-radius: 12px; padding: 10px; min-height: 60vh; }
+  .col h2 { margin: 2px 4px 10px; font-size: 15px; text-transform: uppercase; letter-spacing: .06em;
+            display: flex; justify-content: space-between; }
+  .col h2 .count { background: var(--ink); color: #fff; border-radius: 999px; padding: 0 9px; font-size: 13px; line-height: 22px; }
+  .col.c-new h2 { color: var(--brand); } .col.c-cook h2 { color: var(--warn); }
+  .col.c-hold h2 { color: #546270; } .col.c-ready h2 { color: var(--ok); }
+  .empty { color: var(--muted); font-size: 14px; text-align: center; padding: 20px 6px; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-left: 6px solid var(--line);
+          border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+  .card.k-new { border-left-color: var(--brand); background: var(--new); }
+  .card.k-cook { border-left-color: var(--warn); }
+  .card.k-hold { border-left-color: #90a0ae; background: var(--hold); color: #4b5560; }
+  .card.k-ready { border-left-color: var(--ok); background: var(--ready); }
+  .card.flash { animation: flash 1s ease-in-out 4; }
+  @keyframes flash { 50% { box-shadow: 0 0 0 4px var(--brand); } }
+  .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 6px; }
+  .table-no { font-size: 20px; font-weight: 800; white-space: nowrap; }
+  .ago { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .course-label { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; margin-top: 6px; color: var(--muted); }
+  .items { margin: 4px 0 0; padding: 0; list-style: none; font-size: 17px; }
+  .items li { padding: 2px 0; }
+  .items .qty { font-weight: 800; display: inline-block; min-width: 30px; }
+  .hint { font-size: 13px; margin-top: 2px; color: var(--warn); font-weight: 600; }
+  .hint-note { font-size: 11px; color: var(--muted); }
+  .wait { font-size: 13px; margin-top: 6px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .btn { flex: 1 1 90px; min-width: 0; border: 0; border-radius: 8px; padding: 10px 8px; font-size: 15px; font-weight: 700; color: #fff; background: var(--ink); }
+  .btn.ok { background: var(--ok); } .btn.warn { background: var(--warn); } .btn.brand { background: var(--brand); }
+  .btn.ghost { background: transparent; color: var(--bad); border: 1px solid var(--bad); flex: 1 1 90px; padding: 10px 8px; }
+  .btn.ghost.confirm { background: var(--bad); color: #fff; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .card-msg { font-size: 13px; color: var(--bad); margin-top: 6px; font-weight: 600; }
+
+  /* ---- Side panels ---- */
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
+  .panel h2 { margin: 0 0 10px; font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .alert { border-left: 5px solid var(--bad); background: #fdecea; border-radius: 8px; padding: 9px 11px; margin-bottom: 8px; }
+  .alert b { color: var(--bad); }
+  .alert .aff { font-size: 13px; color: #5b2a26; margin-top: 3px; }
+  .ok-msg { color: var(--ok); font-size: 14px; }
+
+  .tables { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .tile { border: 0; border-radius: 10px; padding: 10px 6px; text-align: center; font-weight: 700; position: relative; }
+  .tile .t-label { font-size: 18px; } .tile .t-status { font-size: 12px; font-weight: 600; text-transform: uppercase; }
+  .tile.available { background: #e8f6ec; color: var(--ok); }
+  .tile.occupied { background: #fff0e8; color: var(--brand); }
+  .tile.cleaning { background: #eef1f4; color: #546270; }
+  .tile .bill-btn { display: block; margin: 6px auto 0; border: 0; border-radius: 6px; background: var(--brand); color: #fff;
+                    font-size: 12px; font-weight: 700; padding: 4px 10px; }
+  .legend { font-size: 12px; color: var(--muted); margin-top: 8px; }
+
+  table.inv { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .inv th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 4px 2px; }
+  .inv td { border-top: 1px solid var(--line); padding: 6px 2px; vertical-align: middle; }
+  .inv tr.low td { background: #fdecea; }
+  .inv tr.low .q { color: var(--bad); font-weight: 800; }
+  .inv input { width: 64px; padding: 5px; border: 1px solid var(--line); border-radius: 6px; font-size: 14px; }
+  .inv button { border: 0; border-radius: 6px; padding: 6px 8px; background: var(--ink); color: #fff; font-size: 13px; }
+
+  /* ---- Toast ---- */
+  .toast { position: fixed; right: 20px; bottom: 20px; background: var(--bad); color: #fff; padding: 12px 16px;
+           border-radius: 10px; font-weight: 700; box-shadow: 0 6px 20px rgba(0,0,0,.25); max-width: 380px; z-index: 30; }
+
+  /* ---- Bill ---- */
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 40; display: flex; align-items: center; justify-content: center; }
+  .bill { background: #fff; width: 400px; max-width: 94vw; max-height: 90vh; overflow-y: auto; border-radius: 12px; padding: 20px;
+          font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .bill h3 { margin: 0; font-size: 18px; text-align: center; font-family: system-ui, sans-serif; }
+  .bill .meta { text-align: center; font-size: 12px; color: var(--muted); margin: 4px 0 12px; }
+  .bill .row { display: flex; justify-content: space-between; font-size: 14px; padding: 2px 0; }
+  .bill .sep { border-top: 1px dashed #999; margin: 8px 0; }
+  .bill .grand { font-size: 18px; font-weight: 800; }
+  .bill .paid-stamp { text-align: center; color: var(--ok); font-weight: 800; font-size: 18px; margin-top: 10px; }
+  .bill-actions { display: flex; gap: 8px; margin-top: 16px; font-family: system-ui, sans-serif; }
+  .bill-msg { font-family: system-ui, sans-serif; font-size: 13px; color: var(--bad); margin-top: 8px; font-weight: 600; }
+  /* ---- Smaller screens ----
+     Laptop (>1100px): board of 4 columns + side panel.
+     Tablet (≤1100px): board of 2 columns, panels underneath.
+     Phone (≤640px): everything in one column, with a sticky jump bar. */
+  .jump { display: none; }
+  @media (max-width: 1100px) {
+    .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .col { min-height: 0; }
+  }
+  @media (max-width: 640px) {
+    header { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+    header h1 { font-size: 17px; }
+    header .spacer { display: none; }
+    .badge { order: 5; }
+    .hbtn { padding: 7px 10px; font-size: 13px; }
+    .wrap { padding: 10px 12px; gap: 12px; }
+    .board { grid-template-columns: 1fr; }
+    .col .empty { padding: 8px 6px; }
+    .jump { display: flex; gap: 6px; overflow-x: auto; position: sticky; top: 0; z-index: 20;
+            background: var(--bg); padding: 8px 12px; border-bottom: 1px solid var(--line); }
+    .jump a { flex: 0 0 auto; text-decoration: none; color: var(--ink); background: #fff; border: 1px solid var(--line);
+              border-radius: 999px; padding: 6px 12px; font-size: 14px; font-weight: 600; }
+    .jump a b { color: var(--brand); }
+    .col, .panel { scroll-margin-top: 56px; }
+    .inv .col-low { display: none; }        /* hide "Low at" on phones; low rows are still red */
+    .inv input { width: 56px; }
+    .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; }
+    .bill { padding: 16px; }
+  }
+  @media print {
+    body > *:not(.overlay) { display: none !important; }
+    .overlay { position: static; background: none; display: block; }
+    .bill { box-shadow: none; width: 100%; max-height: none; }
+    .bill-actions, .bill-msg { display: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>The Dining Room · Staff</h1>
+  <span class="sub" id="clock"></span>
+  <span class="badge" id="modeBadge" hidden>Demo data (backend not reachable)</span>
+  <span class="spacer"></span>
+  <button class="hbtn" id="simBtn" hidden title="Demo only: pretend Table 4 orders the demo meal">+ Simulate Table 4 order</button>
+  <button class="hbtn" id="soundBtn">🔔 Sound: off</button>
+  <button class="hbtn" id="resetBtn">Reset demo</button>
+</header>
+
+<nav class="jump" aria-label="Jump to section">
+  <a href="#secNew">New <b id="jNew">0</b></a><a href="#secCook">Cooking <b id="jCook">0</b></a>
+  <a href="#secHold">On hold <b id="jHold">0</b></a><a href="#secReady">Ready <b id="jReady">0</b></a>
+  <a href="#secAlerts">Alerts <b id="jAlerts">0</b></a><a href="#secTables">Tables</a><a href="#secInv">Inventory</a>
+</nav>
+
+<div class="wrap">
+  <section class="board" aria-label="Order board">
+    <div class="col c-new" id="secNew"><h2>New <span class="count" id="nNew">0</span></h2><div id="colNew"></div></div>
+    <div class="col c-cook" id="secCook"><h2>Cooking <span class="count" id="nCook">0</span></h2><div id="colCook"></div></div>
+    <div class="col c-hold" id="secHold"><h2>On hold <span class="count" id="nHold">0</span></h2><div id="colHold"></div></div>
+    <div class="col c-ready" id="secReady"><h2>Ready <span class="count" id="nReady">0</span></h2><div id="colReady"></div></div>
+  </section>
+
+  <aside>
+    <div class="panel" id="secAlerts"><h2>Stock alerts</h2><div id="alerts"></div></div>
+    <div class="panel" id="secTables"><h2>Tables</h2><div class="tables" id="tables"></div>
+      <div class="legend">Tap a table to change its status: occupied → cleaning → available.</div></div>
+    <div class="panel" id="secInv"><h2>Inventory</h2><div id="inventory"></div></div>
+  </aside>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<div class="overlay" id="billOverlay" hidden><div class="bill" id="bill" role="dialog" aria-label="Bill"></div></div>
+
+<script>
+/* ===================== 1. CONFIG ===================== */
+const POLL_MS = 2000;
+let USE_MOCK = new URLSearchParams(location.search).get("mock") === "1";
+const $ = id => document.getElementById(id);
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtPaise = (p, sign = false) => (sign && p > 0 ? "+" : p < 0 ? "−" : "") + (Math.abs(p) / 100).toFixed(2);
+const nowIso = () => new Date().toISOString();
+
+function ago(iso) {
+  if (!iso) return "";
+  const min = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  return min < 1 ? "just now" : `${min} min ago`;
+}
+
+/* ===================== 2. DEMO BACKEND (only when /api is unreachable) =====================
+   A small in-browser copy of the contract so this screen can be built and rehearsed
+   before P2's server exists. The real rules (transactions, idempotency) live on the server. */
+const GST_RATE_BP = 500;
+function gstBreakup(subtotal) {               // identical to CONTRACT.md "Money and GST"
+  const sp = subtotal * 100;
+  const cgst = Math.floor((sp * (GST_RATE_BP / 2) + 5000) / 10000);
+  const raw = sp + 2 * cgst;
+  const total = Math.floor((raw + 50) / 100);
+  return { subtotal, cgst_paise: cgst, sgst_paise: cgst, round_off_paise: total * 100 - raw, total };
+}
+
+function freshMock() {
+  const m = {
+    seq: 200,
+    menu: [
+      { id: 1, name: "Paneer Tikka", price: 240, prep_min: 12 },
+      { id: 2, name: "Hara Bhara Kebab", price: 190, prep_min: 10 },
+      { id: 3, name: "Chicken 65", price: 280, prep_min: 12 },
+      { id: 5, name: "Paneer Butter Masala", price: 260, prep_min: 15 },
+      { id: 6, name: "Chole Masala", price: 210, prep_min: 10 },
+      { id: 8, name: "Butter Chicken", price: 340, prep_min: 16 },
+      { id: 9, name: "Dal Tadka", price: 180, prep_min: 8 },
+      { id: 10, name: "Butter Roti", price: 40, prep_min: 4 },
+      { id: 12, name: "Gulab Jamun", price: 120, prep_min: 3 },
+    ],
+    ingredients: [
+      { id: 1, name: "Paneer", unit: "g", qty: 450, threshold: 350 },
+      { id: 2, name: "Chicken", unit: "g", qty: 3000, threshold: 1000 },
+      { id: 3, name: "Tomato", unit: "g", qty: 4000, threshold: 1000 },
+      { id: 4, name: "Butter", unit: "g", qty: 1500, threshold: 400 },
+      { id: 5, name: "Wheat flour", unit: "g", qty: 5000, threshold: 1000 },
+      { id: 6, name: "Chickpeas", unit: "g", qty: 2500, threshold: 600 },
+      { id: 7, name: "Spinach", unit: "g", qty: 1200, threshold: 400 },
+      { id: 8, name: "Cream", unit: "ml", qty: 900, threshold: 300 },
+      { id: 9, name: "Toor dal", unit: "g", qty: 2000, threshold: 500 },
+      { id: 10, name: "Khoya", unit: "g", qty: 800, threshold: 200 },
+    ],
+    // dish id -> [[ingredient id, qty per serving]]
+    recipes: {
+      1: [[1, 150]], 2: [[7, 120]], 3: [[2, 200]], 5: [[1, 100], [3, 120], [4, 30], [8, 40]],
+      6: [[6, 150], [3, 80]], 8: [[2, 220], [3, 120], [4, 30], [8, 50]], 9: [[9, 100]],
+      10: [[5, 60], [4, 5]], 12: [[10, 60]],
+    },
+    tables: [1, 2, 3, 4, 5, 6].map(id => ({ id, label: `T${id}`, status: "available", active_order_id: null })),
+    orders: [],
+  };
+  // Two orders already in progress, so every column has something to show.
+  const a = mockCreate(m, 2, [[6, 1, 2], [10, 2, 2], [2, 1, 1]]);
+  a.status = "accepted"; a.courses[0].status = "preparing"; a.courses[0].fired_at = nowIso();
+  const b = mockCreate(m, 5, [[3, 1, 1], [8, 1, 2], [10, 3, 2]]);
+  b.status = "accepted"; b.courses[0].status = "ready"; b.courses[0].fired_at = nowIso(); b.courses[0].ready_at = nowIso();
+  return m;
+}
+
+function mockErr(status, body) { const e = new Error(body.error); e.status = status; e.body = body; return e; }
+const dishOf = (m, id) => m.menu.find(d => d.id === id);
+const ingOf = (m, id) => m.ingredients.find(i => i.id === id);
+
+// items: [[dish id, qty, course]]
+function mockCreate(m, tableId, items) {
+  const need = {};
+  for (const [id, qty] of items) for (const [ing, q] of m.recipes[id] || []) need[ing] = (need[ing] || 0) + q * qty;
+  for (const [ing, q] of Object.entries(need)) if (ingOf(m, +ing).qty < q) throw mockErr(409, { error: "insufficient_stock", shortfalls: [] });
+  for (const [ing, q] of Object.entries(need)) ingOf(m, +ing).qty -= q;
+  const courseNos = [...new Set(items.map(i => i[2]))].sort();
+  const o = {
+    id: ++m.seq, table_id: tableId, status: "placed", created_at: nowIso(), paid_at: null,
+    ...gstBreakup(items.reduce((s, [id, qty]) => s + dishOf(m, id).price * qty, 0)),
+    items: items.map(([id, qty, c]) => ({ menu_item_id: id, name: dishOf(m, id).name, qty, unit_price: dishOf(m, id).price, course_no: c })),
+    courses: courseNos.map(n => ({ course_no: n, status: "held", fired_at: null, ready_at: null, hints: [] })),
+  };
+  m.orders.push(o);
+  const t = m.tables.find(t => t.id === tableId); t.status = "occupied"; t.active_order_id = o.id;
+  return o;
+}
+
+function mockRelease(m, o) {
+  for (const it of o.items) for (const [ing, q] of m.recipes[it.menu_item_id] || []) ingOf(m, ing).qty += q * it.qty;
+}
+
+function mockHints(m, o, n) {
+  const items = o.items.filter(i => i.course_no === n);
+  const max = Math.max(...items.map(i => dishOf(m, i.menu_item_id).prep_min));
+  return items.map(i => ({ menu_item_id: i.menu_item_id, name: i.name, start_in_min: max - dishOf(m, i.menu_item_id).prep_min }));
+}
+
+function servingsLeft(m, dishId) {
+  return Math.min(...(m.recipes[dishId] || []).map(([ing, q]) => Math.floor(ingOf(m, ing).qty / q)));
+}
+
+let MOCK = null;
+const clone = x => structuredClone(x);
+const mockApi = {
+  activeOrders: () => clone(MOCK.orders.filter(o => ["placed", "accepted"].includes(o.status)).reverse()),
+  accept(id) {
+    const o = MOCK.orders.find(o => o.id === id);
+    if (o.status !== "placed") throw mockErr(409, { error: "invalid_transition", from: o.status, to: "accepted" });
+    o.status = "accepted";
+    const c = o.courses[0]; c.status = "fired"; c.fired_at = nowIso(); c.hints = mockHints(MOCK, o, c.course_no);
+    return clone(o);
+  },
+  reject(id) {
+    const o = MOCK.orders.find(o => o.id === id);
+    if (o.status !== "placed") throw mockErr(409, { error: "invalid_transition", from: o.status, to: "rejected" });
+    o.status = "rejected"; mockRelease(MOCK, o);
+    return clone(o);
+  },
+  fire(id, n) {
+    const o = MOCK.orders.find(o => o.id === id); const c = o.courses.find(c => c.course_no === n);
+    if (o.status !== "accepted" || c.status !== "held") throw mockErr(409, { error: "invalid_transition", from: c.status, to: "fired" });
+    c.status = "fired"; c.fired_at = nowIso(); c.hints = mockHints(MOCK, o, n);
+    return clone(o);
+  },
+  courseStatus(id, n, status) {
+    const o = MOCK.orders.find(o => o.id === id); const c = o.courses.find(c => c.course_no === n);
+    const allowed = { preparing: "fired", ready: "preparing", served: "ready" };
+    if (c.status !== allowed[status]) throw mockErr(409, { error: "invalid_transition", from: c.status, to: status });
+    c.status = status; if (status === "ready") c.ready_at = nowIso();
+    if (o.courses.every(c => c.status === "served")) o.status = "completed";
+    return clone(o);
+  },
+  inventory: () => clone(MOCK.ingredients.map(i => ({
+    ...i, low: i.qty <= i.threshold,
+    affected_dishes: Object.entries(MOCK.recipes).filter(([, r]) => r.some(([ing]) => ing === i.id))
+      .map(([d]) => ({ id: +d, name: dishOf(MOCK, +d).name, servings_left: servingsLeft(MOCK, +d) })),
+  }))),
+  restock(id, qty) { const i = ingOf(MOCK, id); i.qty += qty; return clone(i); },
+  alerts() {
+    return mockApi.inventory().filter(i => i.low).map(i => {
+      const min = Math.min(...i.affected_dishes.map(d => d.servings_left));
+      return { ingredient_id: i.id, name: i.name, qty: i.qty, unit: i.unit, min_servings_left: min,
+               affected_dishes: i.affected_dishes,
+               message: `${i.name} is low: ${i.qty} ${i.unit} left (~${min} serving${min === 1 ? "" : "s"}). ` +
+                        `Affects: ${i.affected_dishes.map(d => d.name).join(", ")}.` };
+    });
+  },
+  tables: () => clone(MOCK.tables),
+  tableStatus(id, status) { const t = MOCK.tables.find(t => t.id === id); t.status = status; if (status === "available") t.active_order_id = null; return clone(t); },
+  bill(tableId) {
+    const orders = MOCK.orders.filter(o => o.table_id === tableId && !o.paid_at && ["placed", "accepted", "completed"].includes(o.status));
+    const lines = {};
+    for (const o of orders) for (const it of o.items) {
+      const l = lines[it.menu_item_id] ||= { menu_item_id: it.menu_item_id, name: it.name, qty: 0, unit_price: it.unit_price, amount: 0 };
+      l.qty += it.qty; l.amount += it.qty * it.unit_price;
+    }
+    const ls = Object.values(lines);
+    return { table_id: tableId, order_ids: orders.map(o => o.id), gst_rate_percent: 5, lines: ls,
+             ...gstBreakup(ls.reduce((s, l) => s + l.amount, 0)), paid: false };
+  },
+  pay(tableId) {
+    const bill = mockApi.bill(tableId);
+    if (bill.order_ids.length === 0) throw mockErr(409, { error: "nothing_to_pay" });
+    for (const o of MOCK.orders) if (bill.order_ids.includes(o.id)) o.paid_at = nowIso();
+    mockApi.tableStatus(tableId, "cleaning");
+    return { ...bill, paid: true };
+  },
+  reset() { MOCK = freshMock(); return { ok: true }; },
+  simulate() { return clone(mockCreate(MOCK, 4, [[1, 1, 1], [5, 1, 2], [10, 2, 2]])); },
+};
+
+/* ===================== 3. API (real server, or the demo backend) ===================== */
+async function http(path, options = {}) {
+  const res = await fetch("/api" + path, { headers: { "Content-Type": "application/json" }, ...options });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(body.error || res.statusText); e.status = res.status; e.body = body; throw e; }
+  return body;
+}
+const post = (path, body) => http(path, { method: "POST", body: JSON.stringify(body || {}) });
+
+const API = {
+  activeOrders: () => USE_MOCK ? mockApi.activeOrders() : http("/orders?active=true"),
+  accept: id => USE_MOCK ? mockApi.accept(id) : post(`/orders/${id}/accept`),
+  reject: id => USE_MOCK ? mockApi.reject(id) : post(`/orders/${id}/reject`),
+  fire: (id, n) => USE_MOCK ? mockApi.fire(id, n) : post(`/orders/${id}/courses/${n}/fire`),
+  courseStatus: (id, n, status) => USE_MOCK ? mockApi.courseStatus(id, n, status) : post(`/orders/${id}/courses/${n}/status`, { status }),
+  inventory: () => USE_MOCK ? mockApi.inventory() : http("/inventory"),
+  restock: (id, qty) => USE_MOCK ? mockApi.restock(id, qty) : post(`/inventory/${id}/restock`, { qty }),
+  alerts: () => USE_MOCK ? mockApi.alerts() : http("/alerts"),
+  tables: () => USE_MOCK ? mockApi.tables() : http("/tables"),
+  tableStatus: (id, status) => USE_MOCK ? mockApi.tableStatus(id, status) : post(`/tables/${id}/status`, { status }),
+  bill: id => USE_MOCK ? mockApi.bill(id) : http(`/tables/${id}/bill`),
+  pay: id => USE_MOCK ? mockApi.pay(id) : post(`/tables/${id}/pay`),
+  reset: () => USE_MOCK ? mockApi.reset() : post("/reset"),
+};
+
+/* ===================== 4. STATE ===================== */
+const state = {
+  orders: [], alerts: [], inventory: [], tables: [],
+  busy: new Set(),         // "order:action" keys with a request in flight (buttons disabled)
+  msgs: {},                // order id -> inline error message
+  confirmReject: null,     // order id waiting for the second "Reject" tap
+  seenOrders: null,        // order ids already shown (to detect NEW orders for the beep)
+  flash: new Set(),        // order ids to highlight
+  knownLow: null,          // ingredient ids already low (toast only on a new crossing)
+  sound: false,
+  bill: null, billMsg: "", billBusy: false, confirmReset: false,
+};
+const last = {};           // last rendered JSON per panel, to avoid re-rendering (and flicker)
+
+/* ===================== 5. ORDER BOARD ===================== */
+function itemsHtml(o, n) {
+  return `<ul class="items">${o.items.filter(i => i.course_no === n)
+    .map(i => `<li><span class="qty">${i.qty}×</span>${escapeHtml(i.name)}</li>`).join("")}</ul>`;
+}
+
+function hintsHtml(c) {
+  if (!c.hints?.length || c.hints.length < 2) return "";
+  return c.hints.map(h => `<div class="hint">${escapeHtml(h.name)}: ${h.start_in_min > 0 ? `start in ${h.start_in_min} min` : "start now"}</div>`).join("")
+    + `<div class="hint-note">Timing is an estimate from prep times, so the course finishes together.</div>`;
+}
+
+function btn(label, cls, action, o, n = "") {
+  const key = `${o.id}:${action}:${n}`;
+  return `<button class="btn ${cls}" data-action="${action}" data-order="${o.id}" data-course="${n}" ${state.busy.has(key) ? "disabled" : ""}>${label}</button>`;
+}
+
+function head(o, when) {
+  return `<div class="card-head"><span class="table-no">Table ${o.table_id}</span>
+          <span class="ago">#${o.id} · ${ago(when)}</span></div>`;
+}
+const msgHtml = o => state.msgs[o.id] ? `<div class="card-msg">${escapeHtml(state.msgs[o.id])}</div>` : "";
+
+function renderBoard() {
+  const cols = { New: [], Cook: [], Hold: [], Ready: [] };
+  for (const o of state.orders) {
+    const flash = state.flash.has(o.id) ? "flash" : "";
+    if (o.status === "placed") {
+      const confirming = state.confirmReject === o.id;
+      cols.New.push(`<div class="card k-new ${flash}">${head(o, o.created_at)}
+        ${o.courses.map(c => `<div class="course-label">Course ${c.course_no}</div>${itemsHtml(o, c.course_no)}`).join("")}
+        <div class="actions">${btn("Accept", "ok", "accept", o)}
+          <button class="btn ghost ${confirming ? "confirm" : ""}" data-action="reject" data-order="${o.id}">${confirming ? "Tap again to reject" : "Reject"}</button></div>
+        ${msgHtml(o)}</div>`);
+      continue;
+    }
+    if (o.status !== "accepted") continue;
+    for (const c of o.courses) {
+      const n = c.course_no;
+      if (c.status === "fired" || c.status === "preparing") {
+        cols.Cook.push(`<div class="card k-cook">${head(o, c.fired_at)}
+          <div class="course-label">Course ${n} · ${c.status === "fired" ? "to start" : "cooking"}</div>${itemsHtml(o, n)}
+          ${hintsHtml(c)}
+          <div class="actions">${c.status === "fired" ? btn("Start cooking", "warn", "preparing", o, n) : btn("Mark ready", "ok", "ready", o, n)}</div>
+          ${msgHtml(o)}</div>`);
+      } else if (c.status === "held") {
+        const prev = o.courses.filter(p => p.course_no < n).sort((a, b) => b.course_no - a.course_no)[0];
+        cols.Hold.push(`<div class="card k-hold">${head(o, o.created_at)}
+          <div class="course-label">Course ${n} · waiting for the table</div>${itemsHtml(o, n)}
+          <div class="wait">${prev ? `Course ${prev.course_no} is ${prev.status}. Prep can start; cook when fired.` : ""}</div>
+          <div class="actions">${btn(`Fire course ${n}`, "brand", "fire", o, n)}</div>
+          ${msgHtml(o)}</div>`);
+      } else if (c.status === "ready") {
+        cols.Ready.push(`<div class="card k-ready">${head(o, c.ready_at)}
+          <div class="course-label">Course ${n} · ready to serve</div>${itemsHtml(o, n)}
+          <div class="actions">${btn("Mark served", "", "served", o, n)}</div>
+          ${msgHtml(o)}</div>`);
+      }
+    }
+  }
+  const put = (key, el, countEl, empty) => {
+    $(countEl).textContent = cols[key].length;
+    $("j" + key).textContent = cols[key].length;   // phone jump bar
+    $(el).innerHTML = cols[key].join("") || `<div class="empty">${empty}</div>`;
+  };
+  put("New", "colNew", "nNew", "No new orders");
+  put("Cook", "colCook", "nCook", "Nothing cooking");
+  put("Hold", "colHold", "nHold", "No courses on hold");
+  put("Ready", "colReady", "nReady", "Nothing waiting");
+}
+
+/* ===================== 6. ALERTS + INVENTORY ===================== */
+function renderAlerts() {
+  $("jAlerts").textContent = state.alerts.length;
+  $("alerts").innerHTML = state.alerts.length === 0
+    ? `<div class="ok-msg">All ingredients above their low-stock level.</div>`
+    : state.alerts.map(a => `<div class="alert"><b>${escapeHtml(a.name)} low:</b> ${a.qty} ${escapeHtml(a.unit)} left
+        (~${a.min_servings_left} serving${a.min_servings_left === 1 ? "" : "s"})
+        <div class="aff">Affects: ${a.affected_dishes.map(d => `${escapeHtml(d.name)} (${d.servings_left} left)`).join(", ")}</div></div>`).join("");
+}
+
+function renderInventory() {
+  // Don't redraw while someone is typing a restock amount.
+  if ($("inventory").contains(document.activeElement) && document.activeElement.tagName === "INPUT") return false;
+  $("inventory").innerHTML = `<table class="inv"><thead><tr><th>Ingredient</th><th>In stock</th><th class="col-low">Low at</th><th>Restock</th></tr></thead><tbody>
+    ${state.inventory.map(i => `<tr class="${i.low ? "low" : ""}">
+      <td>${escapeHtml(i.name)}</td><td class="q">${i.qty} ${escapeHtml(i.unit)}</td><td class="col-low">${i.threshold}</td>
+      <td><input type="number" min="1" step="50" placeholder="+${escapeHtml(i.unit)}" data-restock-input="${i.id}">
+          <button data-restock="${i.id}">Add</button></td></tr>`).join("")}
+    </tbody></table>`;
+  return true;
+}
+
+let toastTimer;
+function toast(msg) {
+  $("toast").textContent = msg; $("toast").hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").hidden = true, 6000);
+}
+
+/* ===================== 7. TABLES ===================== */
+const NEXT_TABLE = { occupied: "cleaning", cleaning: "available", available: "occupied" };
+function renderTables() {
+  $("tables").innerHTML = state.tables.map(t => `
+    <button class="tile ${t.status}" data-table="${t.id}" title="Tap to change status">
+      <div class="t-label">${escapeHtml(t.label || `T${t.id}`)}</div>
+      <div class="t-status">${t.status}</div>
+      ${t.status === "occupied" ? `<span class="bill-btn" data-bill="${t.id}" role="button">Bill</span>` : ""}
+    </button>`).join("");
+}
+
+/* ===================== 8. BILL ===================== */
+function renderBill() {
+  const b = state.bill;
+  $("billOverlay").hidden = !b;
+  if (!b) return;
+  const time = new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
+  $("bill").innerHTML = `
+    <h3>The Dining Room</h3>
+    <div class="meta">GSTIN: demo · Table ${b.table_id} · ${time}<br>Orders ${b.order_ids.map(id => `#${id}`).join(", ") || "–"}</div>
+    ${b.lines.map(l => `<div class="row"><span>${escapeHtml(l.name)} × ${l.qty}</span><span>${l.amount.toFixed(2)}</span></div>`).join("")
+      || `<div class="row"><span>No unpaid orders for this table.</span></div>`}
+    <div class="sep"></div>
+    <div class="row"><span>Subtotal</span><span>${b.subtotal.toFixed(2)}</span></div>
+    <div class="row"><span>CGST ${b.gst_rate_percent / 2}%</span><span>${fmtPaise(b.cgst_paise)}</span></div>
+    <div class="row"><span>SGST ${b.gst_rate_percent / 2}%</span><span>${fmtPaise(b.sgst_paise)}</span></div>
+    ${b.round_off_paise ? `<div class="row"><span>Round off</span><span>${fmtPaise(b.round_off_paise, true)}</span></div>` : ""}
+    <div class="sep"></div>
+    <div class="row grand"><span>Total</span><span>₹${b.total.toFixed(2)}</span></div>
+    <div class="row" style="font-size:12px;color:#6b6258"><span>Prices exclude GST. No service charge.</span></div>
+    ${b.paid ? `<div class="paid-stamp">PAID ✓</div>` : ""}
+    <div class="bill-actions">
+      <button class="btn" id="printBill">Print</button>
+      ${b.paid ? "" : `<button class="btn ok" id="payBill" ${state.billBusy || !b.order_ids.length ? "disabled" : ""}>${state.billBusy ? "Saving…" : "Mark paid"}</button>`}
+      <button class="btn ghost" id="closeBill" style="color:#1d1a16;border-color:#1d1a16">Close</button>
+    </div>
+    ${state.billMsg ? `<div class="bill-msg">${escapeHtml(state.billMsg)}</div>` : ""}`;
+}
+
+async function openBill(tableId) {
+  try { state.bill = await API.bill(tableId); state.billMsg = ""; }
+  catch (e) { toast(`Couldn't load the bill (${e.message}).`); return; }
+  renderBill();
+}
+
+/* ===================== 9. POLLING ===================== */
+function beep() {
+  if (!state.sound) return;
+  try {
+    const ctx = beep.ctx ||= new AudioContext();
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = 880; g.gain.value = 0.15; o.connect(g); g.connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + 0.25);
+  } catch { /* sound is optional */ }
+}
+
+async function poll() {
+  const [orders, alerts, inventory, tables] = await Promise.allSettled([API.activeOrders(), API.alerts(), API.inventory(), API.tables()]);
+  // Each panel keeps its last good data if its request fails (network blip).
+  if (orders.status === "fulfilled") {
+    state.orders = orders.value;
+    const placed = state.orders.filter(o => o.status === "placed").map(o => o.id);
+    if (state.seenOrders) {
+      const fresh = placed.filter(id => !state.seenOrders.has(id));
+      if (fresh.length) { beep(); fresh.forEach(id => state.flash.add(id)); setTimeout(() => { fresh.forEach(id => state.flash.delete(id)); last.board = null; renderAll(); }, 4000); }
+    }
+    state.seenOrders = new Set([...(state.seenOrders || []), ...placed]);
+  }
+  if (alerts.status === "fulfilled") {
+    state.alerts = alerts.value;
+    const lowIds = new Set(state.alerts.map(a => a.ingredient_id));
+    if (state.knownLow) for (const a of state.alerts) if (!state.knownLow.has(a.ingredient_id)) toast(a.message);
+    state.knownLow = lowIds;
+  }
+  if (inventory.status === "fulfilled") state.inventory = inventory.value;
+  if (tables.status === "fulfilled") state.tables = tables.value;
+  renderAll();
+}
+
+function renderAll() {
+  // Re-render a panel only when its data changed (the board also every 30 s for the "x min ago" labels).
+  const keys = {
+    board: JSON.stringify([state.orders, [...state.busy], state.msgs, state.confirmReject, [...state.flash], Math.floor(Date.now() / 30000)]),
+    alerts: JSON.stringify(state.alerts), inventory: JSON.stringify(state.inventory), tables: JSON.stringify(state.tables),
+  };
+  if (keys.board !== last.board) { renderBoard(); last.board = keys.board; }
+  if (keys.alerts !== last.alerts) { renderAlerts(); last.alerts = keys.alerts; }
+  if (keys.inventory !== last.inventory && renderInventory()) last.inventory = keys.inventory;
+  if (keys.tables !== last.tables) { renderTables(); last.tables = keys.tables; }
+  $("modeBadge").hidden = !USE_MOCK;
+  $("simBtn").hidden = !USE_MOCK;
+  $("soundBtn").textContent = `🔔 Sound: ${state.sound ? "on" : "off"}`;
+  $("resetBtn").textContent = state.confirmReset ? "Tap again to reset everything" : "Reset demo";
+  $("resetBtn").classList.toggle("confirm", state.confirmReset);
+}
+
+/* ===================== 10. ACTIONS ===================== */
+async function run(o, action, n, fn) {
+  const key = `${o}:${action}:${n}`;
+  state.busy.add(key); delete state.msgs[o]; renderAll();
+  try { await fn(); }
+  catch (e) {
+    // 409 = someone (e.g. the customer, or another staff screen) already did it.
+    state.msgs[o] = e.status === 409 ? "Already updated elsewhere. Refreshed." : `Couldn't save (${e.message}). Try again.`;
+  } finally { state.busy.delete(key); await poll(); }
+}
+
+$("colNew").parentElement.parentElement.addEventListener("click", e => {
+  const b = e.target.closest("[data-action]");
+  if (!b || b.disabled) return;
+  const o = Number(b.dataset.order), n = Number(b.dataset.course) || "", a = b.dataset.action;
+  if (a === "reject") {
+    // Two taps: rejecting releases the stock and tells the customer, so avoid accidents.
+    if (state.confirmReject !== o) { state.confirmReject = o; renderAll(); setTimeout(() => { if (state.confirmReject === o) { state.confirmReject = null; renderAll(); } }, 4000); return; }
+    state.confirmReject = null;
+    return run(o, a, n, () => API.reject(o));
+  }
+  if (a === "accept") return run(o, a, n, () => API.accept(o));
+  if (a === "fire") return run(o, a, n, () => API.fire(o, n));
+  return run(o, a, n, () => API.courseStatus(o, n, a)); // preparing | ready | served
+});
+
+$("tables").addEventListener("click", async e => {
+  const bill = e.target.closest("[data-bill]");
+  if (bill) { e.stopPropagation(); return openBill(Number(bill.dataset.bill)); }
+  const tile = e.target.closest("[data-table]");
+  if (!tile) return;
+  const t = state.tables.find(t => t.id === Number(tile.dataset.table));
+  try { await API.tableStatus(t.id, NEXT_TABLE[t.status]); } catch (err) { toast(`Couldn't update table (${err.message}).`); }
+  poll();
+});
+
+$("inventory").addEventListener("click", async e => {
+  const id = e.target.closest("[data-restock]")?.dataset.restock;
+  if (!id) return;
+  const input = document.querySelector(`[data-restock-input="${id}"]`);
+  const qty = Number(input.value);
+  if (!qty || qty <= 0) { input.focus(); return; }
+  e.target.disabled = true;
+  try { await API.restock(Number(id), qty); input.value = ""; input.blur(); }
+  catch (err) { toast(`Couldn't restock (${err.message}).`); }
+  last.inventory = null; poll();
+});
+
+$("bill").addEventListener("click", async e => {
+  if (e.target.id === "closeBill") { state.bill = null; renderBill(); return; }
+  if (e.target.id === "printBill") { window.print(); return; }
+  if (e.target.id === "payBill") {
+    state.billBusy = true; state.billMsg = ""; renderBill();
+    try { state.bill = await API.pay(state.bill.table_id); }
+    catch (err) { state.billMsg = err.body?.error === "nothing_to_pay" ? "Already paid." : `Couldn't mark paid (${err.message}).`; }
+    finally { state.billBusy = false; renderBill(); poll(); }
+  }
+});
+
+$("soundBtn").addEventListener("click", () => {
+  state.sound = !state.sound;
+  if (state.sound) beep(); // a click is needed before browsers allow sound; this also tests it
+  renderAll();
+});
+
+$("resetBtn").addEventListener("click", async () => {
+  if (!state.confirmReset) { state.confirmReset = true; renderAll(); setTimeout(() => { state.confirmReset = false; renderAll(); }, 4000); return; }
+  state.confirmReset = false;
+  try { await API.reset(); } catch (e) { toast(`Reset failed (${e.message}).`); }
+  state.seenOrders = null; state.knownLow = null; state.msgs = {}; state.bill = null;
+  Object.keys(last).forEach(k => last[k] = null);
+  renderBill(); poll();
+});
+
+$("simBtn").addEventListener("click", () => {
+  try { mockApi.simulate(); } catch (e) { toast("Not enough stock for the demo order. Reset first."); }
+  poll();
+});
+
+/* ===================== 11. START ===================== */
+function tick() { $("clock").textContent = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }); }
+
+async function start() {
+  tick(); setInterval(tick, 10000);
+  if (!USE_MOCK) {
+    try { await http("/orders?active=true"); }
+    catch { console.warn("API unreachable, using demo data"); USE_MOCK = true; }
+  }
+  if (USE_MOCK) MOCK = freshMock();
+  await poll();
+  setInterval(poll, POLL_MS);
+}
+start();
+</script>
+</body>
+</html>

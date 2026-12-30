@@ -20,7 +20,7 @@
   body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
          background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; }
   header { position: sticky; top: 0; z-index: 5; background: var(--bg);
-           padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
+           padding: 14px max(16px, calc((100% - 608px) / 2)) 10px; border-bottom: 1px solid var(--line); }  /* lines up with the 640px menu column on laptops */
   .top { display: flex; justify-content: space-between; align-items: baseline; }
   h1 { font-size: 20px; margin: 0; }
   .table-tag { font-weight: 600; color: var(--brand); }
@@ -75,6 +75,10 @@
   .qty { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 10px; }
   .qty button { border: 0; background: none; font-size: 20px; width: 40px; height: 36px; color: var(--ink); }
   .qty span { min-width: 24px; text-align: center; font-weight: 600; }
+  .qty button:disabled { color: var(--off); }
+  .qty.stepper { align-self: center; flex: none; border-color: var(--brand); background: #fff5f0; }
+  .qty.stepper button { color: var(--brand); font-weight: 700; width: 38px; height: 40px; }
+  .qty.stepper button:disabled { color: var(--off); }
   select { font-size: 15px; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--ink); }
   .short-msg { color: var(--warn); font-size: 13px; margin-top: 6px; font-weight: 600; }
   .gst-note { font-size: 12px; color: var(--muted); margin-top: 6px; }
@@ -130,7 +134,7 @@
 <body>
 <header>
   <div class="top">
-    <h1>Spice Route</h1>
+    <h1>The Dining Room</h1>
     <span class="table-tag" id="tableTag">Table –</span>
   </div>
   <div class="mode-badge" id="modeBadge" hidden>Demo data (backend not reachable)</div>
@@ -482,6 +486,23 @@ function stockLabel(d) {
   return "";
 }
 
+// The control on a menu or suggestion card:
+//   not in cart -> [Add]      in cart -> [− 2 +]      sold out -> disabled button
+// "+" stops at servings_left, so the phone never offers more than the kitchen has.
+// (The server still re-checks stock when the order is placed.)
+function addControl(d, soldOutLabel) {
+  const qty = state.cart.get(d.id)?.qty || 0;
+  if (!d.available && qty === 0) return `<button class="add" disabled>${soldOutLabel}</button>`;
+  if (qty === 0) return `<button class="add" data-add="${d.id}">Add</button>`;
+  const atMax = qty >= d.servings_left;
+  return `
+    <span class="qty stepper" aria-label="${escapeHtml(d.name)} quantity">
+      <button data-dec="${d.id}" aria-label="One fewer ${escapeHtml(d.name)}">−</button>
+      <span>${qty}</span>
+      <button data-inc="${d.id}" aria-label="One more ${escapeHtml(d.name)}" ${atMax ? "disabled" : ""}>+</button>
+    </span>`;
+}
+
 function dishHtml(d) {
   const spice = d.spice > 0 ? `<span class="spice" title="Spice ${d.spice}/3">${"🌶".repeat(d.spice)}</span>` : "";
   return `
@@ -494,8 +515,7 @@ function dishHtml(d) {
         <div class="desc">${escapeHtml(d.description)}</div>
         <div class="meta"><span class="price">₹${d.price}</span>${spice}${stockLabel(d)}</div>
       </div>
-      <button class="add" data-add="${d.id}" ${d.available ? "" : "disabled"}>${
-        !d.available ? "—" : state.cart.has(d.id) ? `Add (${state.cart.get(d.id).qty})` : "Add"}</button>
+      ${addControl(d, "—")}
     </div>`;
 }
 
@@ -537,16 +557,18 @@ function renderCart() {
     <div class="total"><span>Total</span><span>₹${bill.total}</span></div>
     <div class="bill-fine">Includes 5% GST. No service charge. Your final bill comes from the cashier.</div>`;
   // Show cart lines sorted by course, so the customer sees the order in which food will come.
+  const issues = cartIssues();
   const lines = [...state.cart].sort((a, b) => a[1].course_no - b[1].course_no);
   $("cartLines").innerHTML = lines.map(([id, line]) => {
     const d = dishById(id);
-    const max = state.shortfalls[id];
+    if (!d) return "";
+    const max = issues[id];
     return `
       <div class="line ${max !== undefined ? "short" : ""}">
         <div class="line-top"><span>${escapeHtml(d.name)}</span><span>₹${d.price * line.qty}</span></div>
         <div class="line-ctrl">
           <span class="qty">
-            <button data-dec="${id}" aria-label="Fewer">−</button><span>${line.qty}</span><button data-inc="${id}" aria-label="More">+</button>
+            <button data-dec="${id}" aria-label="Fewer">−</button><span>${line.qty}</span><button data-inc="${id}" aria-label="More" ${line.qty >= d.servings_left ? "disabled" : ""}>+</button>
           </span>
           <select data-course="${id}" aria-label="Course for ${escapeHtml(d.name)}">
             ${[1, 2, 3].map(n => `<option value="${n}" ${n === line.course_no ? "selected" : ""}>${COURSE_LABELS[n]}</option>`).join("")}
@@ -556,8 +578,31 @@ function renderCart() {
       </div>`;
   }).join("") || `<div class="empty">Your order is empty.</div>`;
 
-  $("placeOrder").disabled = state.placing || count === 0;
-  $("placeOrder").textContent = state.placing ? "Sending to kitchen…" : `Place order · ₹${bill.total}`;
+  // Block ordering while any line can't be fulfilled; the customer fixes it first.
+  const blocked = Object.keys(issues).length > 0;
+  $("placeOrder").disabled = state.placing || count === 0 || blocked;
+  $("placeOrder").textContent = state.placing ? "Sending to kitchen…"
+    : blocked ? "Fix the highlighted items first"
+    : `Place order · ₹${bill.total}`;
+  // Also warn on the bottom bar, in case the cart sheet is closed when stock runs out.
+  if (blocked) $("cartCount").textContent = "⚠ Check your order";
+}
+
+// Cart lines that can't be fulfilled right now: menu_item_id -> how many are left.
+// Two sources: the live menu (polled every 2 s, so we notice BEFORE the customer taps
+// Place order), and the server's 409 shortfalls (the final word if two tables race).
+function cartIssues() {
+  const issues = {};
+  for (const [id, line] of state.cart) {
+    const d = dishById(id);
+    const left = !d || !d.available ? 0 : d.servings_left;
+    if (line.qty > left) issues[id] = left;
+  }
+  for (const [id, max] of Object.entries(state.shortfalls)) {
+    const n = Number(id);
+    if (state.cart.has(n) && state.cart.get(n).qty > max) issues[n] = Math.min(max, issues[n] ?? max);
+  }
+  return issues;
 }
 
 // "Looking for: veg · spicy · under ₹250 · no mushroom" — shows the customer what we understood.
@@ -587,7 +632,6 @@ function renderRecs() {
   const cards = r.recommendations.map(rec => {
     const d = dishById(rec.menu_item_id);
     if (!d) return "";
-    const inCart = state.cart.get(d.id)?.qty;
     return `
       <div class="rec">
         <span class="diet ${d.is_veg ? "veg" : "nonveg"}"></span>
@@ -595,8 +639,7 @@ function renderRecs() {
           <div class="dish-name">${escapeHtml(d.name)} <span class="price">· ₹${d.price}</span></div>
           <div class="rec-reason">${escapeHtml(rec.reason)}</div>
         </div>
-        <button class="add" data-add="${d.id}" ${d.available ? "" : "disabled"}>${
-          !d.available ? "Sold out" : inCart ? `Add (${inCart})` : "Add"}</button>
+        ${addControl(d, "Sold out")}
       </div>`;
   }).join("");
 
@@ -752,16 +795,21 @@ $("examples").addEventListener("click", e => {
   $("askInput").value = e.target.textContent;
   ask(e.target.textContent);
 });
+// Add / + / − on menu and suggestion cards all go through changeQty().
+function handleQtyClick(e) {
+  const add = e.target.closest("[data-add]")?.dataset.add;
+  const inc = e.target.closest("[data-inc]")?.dataset.inc;
+  const dec = e.target.closest("[data-dec]")?.dataset.dec;
+  if (add || inc) changeQty(add || inc, +1);
+  if (dec) changeQty(dec, -1);
+}
+
 $("recs").addEventListener("click", e => {
-  const id = e.target.closest("[data-add]")?.dataset.add;
-  if (id) changeQty(id, +1);
+  handleQtyClick(e);
   if (e.target.id === "clearRecs") { state.recs = null; $("askInput").value = ""; renderRecs(); }
 });
 
-$("menu").addEventListener("click", e => {
-  const id = e.target.closest("[data-add]")?.dataset.add;
-  if (id) changeQty(id, +1);
-});
+$("menu").addEventListener("click", handleQtyClick);
 
 $("openCart").addEventListener("click", openCart);
 $("closeCart").addEventListener("click", closeCart);

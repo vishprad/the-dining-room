@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+backend/restaurant.db
+.DS_Store
+team-messages.md
+prompt-P2-backend.md
+prompt-P3-staff.md

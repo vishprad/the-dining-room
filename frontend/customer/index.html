@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Menu</title>
+<!--
+  Customer page (P1). Served by the backend at /t/{table_id}.
+  Everything is in this one file on purpose: no build step, no CDN,
+  and no asset paths that could break depending on how it is mounted.
+  It works fully offline.
+-->
+<style>
+  :root {
+    --bg: #faf7f2; --card: #ffffff; --ink: #1f1b16; --muted: #6f665c;
+    --line: #e7e0d6; --brand: #b4441c; --brand-ink: #ffffff;
+    --veg: #2e7d32; --nonveg: #b71c1c; --warn: #9a6700; --off: #a39a8f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); -webkit-text-size-adjust: 100%; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg);
+           padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
+  .top { display: flex; justify-content: space-between; align-items: baseline; }
+  h1 { font-size: 20px; margin: 0; }
+  .table-tag { font-weight: 600; color: var(--brand); }
+  .mode-badge { font-size: 12px; color: var(--warn); margin-top: 4px; }
+  .chips { display: flex; gap: 8px; overflow-x: auto; padding-top: 10px; }
+  .chip { flex: none; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+          border-radius: 999px; padding: 8px 14px; font-size: 14px; }
+  .chip[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+  main { padding: 8px 16px 120px; max-width: 640px; margin: 0 auto; }
+  h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+       margin: 22px 0 8px; }
+  .dish { display: flex; gap: 12px; background: var(--card); border: 1px solid var(--line);
+          border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+  .dish.off { opacity: .55; }
+  .dish-body { flex: 1; min-width: 0; }
+  .name-row { display: flex; align-items: center; gap: 8px; }
+  .diet { width: 14px; height: 14px; border: 2px solid; border-radius: 3px; flex: none;
+          display: inline-flex; align-items: center; justify-content: center; }
+  .diet::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .diet.veg { color: var(--veg); } .diet.nonveg { color: var(--nonveg); }
+  .dish-name { font-weight: 600; font-size: 16px; }
+  .desc { color: var(--muted); font-size: 13px; margin: 4px 0 6px; }
+  .meta { font-size: 13px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .price { font-weight: 600; }
+  .spice { letter-spacing: -2px; }
+  .stock-low { color: var(--warn); font-weight: 600; }
+  .stock-out { color: var(--nonveg); font-weight: 600; }
+  .add { align-self: center; border: 0; border-radius: 10px; padding: 10px 16px; font-size: 15px;
+         font-weight: 600; background: var(--brand); color: var(--brand-ink); min-width: 72px; }
+  .add:disabled { background: var(--off); }
+  .empty { color: var(--muted); text-align: center; padding: 30px 0; }
+  .error { background: #fdecea; color: #7f1d1d; border-radius: 10px; padding: 10px 12px; margin-top: 12px; }
+
+  /* ---- Cart bar (bottom) and cart sheet ---- */
+  .cart-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+              background: var(--bg); border-top: 1px solid var(--line); }
+  .cart-bar button { width: 100%; max-width: 608px; display: flex; justify-content: space-between; margin: 0 auto;
+                     border: 0; border-radius: 12px; padding: 14px 16px; font-size: 16px; font-weight: 600;
+                     background: var(--ink); color: #fff; }
+  .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 20; }
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 21; background: var(--card);
+           border-radius: 16px 16px 0 0; max-height: 85vh; overflow-y: auto;
+           padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); max-width: 640px; margin: 0 auto; }
+  .sheet-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .sheet-head h3 { margin: 0; font-size: 18px; }
+  .close { border: 0; background: none; font-size: 24px; line-height: 1; padding: 4px 8px; color: var(--muted); }
+  .hint { font-size: 13px; color: var(--muted); margin: 0 0 10px; }
+  .line { border-top: 1px solid var(--line); padding: 12px 0; }
+  .line.short { background: #fff4e5; margin: 0 -16px; padding: 12px 16px; }
+  .line-top { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+  .line-ctrl { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px; }
+  .qty { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 10px; }
+  .qty button { border: 0; background: none; font-size: 20px; width: 40px; height: 36px; color: var(--ink); }
+  .qty span { min-width: 24px; text-align: center; font-weight: 600; }
+  select { font-size: 15px; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--ink); }
+  .short-msg { color: var(--warn); font-size: 13px; margin-top: 6px; font-weight: 600; }
+  .gst-note { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .bill-row { display: flex; justify-content: space-between; font-size: 14px; color: var(--muted); padding: 3px 0; }
+  .bill-row:first-child { border-top: 1px solid var(--line); padding-top: 10px; }
+  .bill-fine { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .status-money { font-size: 13px; color: var(--muted); margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+  .total { display: flex; justify-content: space-between; font-size: 17px; font-weight: 700;
+           border-top: 2px solid var(--ink); padding-top: 12px; margin-top: 4px; }
+  .place { width: 100%; margin-top: 14px; border: 0; border-radius: 12px; padding: 15px; font-size: 17px;
+           font-weight: 700; background: var(--brand); color: #fff; }
+  .place:disabled { background: var(--off); }
+  /* ---- Recommender box ---- */
+  .ask { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-top: 12px; }
+  .ask h2 { margin: 0 0 8px; color: var(--ink); text-transform: none; letter-spacing: 0; font-size: 16px; }
+  .ask form { display: flex; gap: 8px; }
+  .ask input { flex: 1; min-width: 0; font-size: 16px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; }
+  .ask form button { border: 0; border-radius: 10px; padding: 0 16px; font-size: 15px; font-weight: 600; background: var(--ink); color: #fff; }
+  .ask form button:disabled { background: var(--off); }
+  .examples { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .examples button { border: 1px dashed var(--line); background: none; border-radius: 999px; padding: 6px 10px; font-size: 13px; color: var(--muted); }
+  .looking { font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+  .looking b { color: var(--ink); }
+  .rec { display: flex; gap: 10px; align-items: center; border-top: 1px solid var(--line); padding: 10px 0; }
+  .rec-body { flex: 1; min-width: 0; }
+  .rec-reason { font-size: 13px; color: var(--veg); margin-top: 3px; }
+  .rec-note { font-size: 13px; background: #fff8e1; color: #5d4300; border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
+  .rec-clear { border: 0; background: none; color: var(--muted); font-size: 13px; padding: 6px 0 0; text-decoration: underline; }
+  /* ---- Order status ---- */
+  .status { background: var(--card); border: 2px solid var(--ink); border-radius: 14px; padding: 14px; margin-top: 12px; }
+  .status-head { display: flex; justify-content: space-between; align-items: baseline; }
+  .status-head h2 { margin: 0; color: var(--ink); text-transform: none; letter-spacing: 0; font-size: 17px; }
+  .status-msg { font-size: 14px; margin: 4px 0 6px; color: var(--muted); }
+  .status-msg.bad { color: var(--nonveg); font-weight: 600; }
+  .course { border-top: 1px solid var(--line); padding: 10px 0; }
+  .course-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .course-title { font-weight: 700; }
+  .course-items { font-size: 14px; color: var(--muted); margin-top: 3px; }
+  .pill { font-size: 12px; font-weight: 700; border-radius: 999px; padding: 4px 10px; white-space: nowrap; }
+  .pill.held { background: #eceff1; color: #455a64; }
+  .pill.fired { background: #fff3e0; color: #e65100; }
+  .pill.preparing { background: #fff3e0; color: #e65100; }
+  .pill.ready { background: #e8f5e9; color: #1b5e20; }
+  .pill.served { background: #e3f2fd; color: #0d47a1; }
+  .fire { width: 100%; margin-top: 10px; border: 0; border-radius: 10px; padding: 13px; font-size: 16px;
+          font-weight: 700; background: var(--brand); color: #fff; }
+  .fire.confirm { background: var(--warn); }
+  .fire:disabled { background: var(--off); }
+  .dismiss { border: 0; background: none; color: var(--muted); text-decoration: underline; font-size: 13px; padding: 0; }
+  .notice { background: #e8f5e9; color: #1b5e20; border-radius: 10px; padding: 12px; margin-top: 12px; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1>Spice Route</h1>
+    <span class="table-tag" id="tableTag">Table –</span>
+  </div>
+  <div class="mode-badge" id="modeBadge" hidden>Demo data (backend not reachable)</div>
+  <div class="chips" id="chips"></div>
+  <div class="gst-note">Prices exclude 5% GST</div>
+</header>
+
+<main>
+  <div id="notice" class="notice" hidden></div>
+  <div id="error" class="error" hidden></div>
+
+  <!-- Order status: appears once an order is placed, updates every 2 s -->
+  <section class="status" id="status" hidden aria-live="polite"></section>
+
+  <!-- Recommender: free text in, real available dishes out -->
+  <section class="ask" aria-labelledby="askTitle">
+    <h2 id="askTitle">What are you in the mood for?</h2>
+    <form id="askForm">
+      <input id="askInput" type="text" autocomplete="off" enterkeyhint="search"
+             placeholder="e.g. spicy veg under ₹250, no mushrooms">
+      <button id="askBtn" type="submit">Ask</button>
+    </form>
+    <div class="examples" id="examples">
+      <button type="button">Something spicy with paneer, veg, under 250</button>
+      <button type="button">Mild and creamy</button>
+      <button type="button">Kuch teekha non veg</button>
+    </div>
+    <div id="recs"></div>
+  </section>
+  <div id="menu"></div>
+</main>
+
+<!-- Bottom bar: visible only when the cart has items -->
+<div class="cart-bar" id="cartBar" hidden>
+  <button id="openCart"><span id="cartCount"></span><span id="cartTotal"></span></button>
+</div>
+
+<!-- Cart sheet -->
+<div class="backdrop" id="backdrop" hidden></div>
+<div class="sheet" id="sheet" hidden role="dialog" aria-label="Your order">
+  <div class="sheet-head">
+    <h3>Your order · Table <span id="sheetTable"></span></h3>
+    <button class="close" id="closeCart" aria-label="Close">×</button>
+  </div>
+  <p class="hint">Course 1 is cooked first. Later courses wait until you tap "Start next course".</p>
+  <div id="cartLines"></div>
+  <div id="sheetBill"></div>
+  <div id="placeError" class="error" hidden></div>
+  <button class="place" id="placeOrder">Place order</button>
+</div>
+
+<script>
+/* ===================== 1. CONFIG ===================== */
+
+// Table number comes from the URL: /t/4 -> 4. Fallback: ?table=4, then 1.
+const TABLE_ID = (() => {
+  const m = location.pathname.match(/\/t\/(\d+)/);
+  if (m) return Number(m[1]);
+  const q = new URLSearchParams(location.search).get("table");
+  return q ? Number(q) : 1;
+})();
+
+// ?mock=1 forces mock data; otherwise we use mock data only if the API is unreachable.
+let USE_MOCK = new URLSearchParams(location.search).get("mock") === "1";
+
+const POLL_MS = 2000; // menu availability refresh (contract: poll every 2 s)
+
+/* GST (CONTRACT.md "Money and GST"). Prices exclude GST; 5% = CGST 2.5% + SGST 2.5%.
+   Integers only (rupees and paise), round half up, tax on the whole subtotal.
+   This MUST match P2's gst_breakup() exactly. The phone only uses it for the cart
+   estimate and demo-data mode; the real bill always comes from the server. */
+const GST_RATE_BP = 500;
+function gstBreakup(subtotal) {
+  const subtotalPaise = subtotal * 100;
+  const cgst = Math.floor((subtotalPaise * (GST_RATE_BP / 2) + 5000) / 10000);
+  const raw = subtotalPaise + 2 * cgst;
+  const total = Math.floor((raw + 50) / 100);
+  return { subtotal, cgst_paise: cgst, sgst_paise: cgst, round_off_paise: total * 100 - raw, total };
+}
+const fmtPaise = (p, sign = false) => (sign && p > 0 ? "+" : p < 0 ? "−" : "") + (Math.abs(p) / 100).toFixed(2);
+
+// Display order and labels for menu sections.
+const CATEGORIES = [
+  ["starter", "Starters"], ["main", "Mains"], ["bread", "Breads"],
+  ["dessert", "Desserts"], ["drink", "Drinks"],
+];
+
+// Quick filter chips. Each is a predicate over a MenuItem.
+const FILTERS = {
+  veg:     { label: "Veg",        test: d => d.is_veg },
+  spicy:   { label: "Spicy 🌶",   test: d => d.spice >= 2 },
+  budget:  { label: "Under ₹250", test: d => d.price < 250 },
+  avail:   { label: "Available",  test: d => d.available },
+};
+
+/* ===================== 2. MOCK DATA =====================
+   Same shape as MenuItem in CONTRACT.md (plus `ingredients`, which we asked P2 to add).
+   Used until P2's backend is running, so this page never waits on anyone. */
+const MOCK_MENU = [
+  { id: 1, name: "Paneer Tikka", description: "Chargrilled cottage cheese, smoky tandoori masala",
+    category: "starter", price: 240, is_veg: true, spice: 3, tags: ["grilled", "smoky", "tandoor"],
+    allergens: ["dairy"], ingredients: ["paneer", "yogurt", "capsicum", "onion"],
+    prep_min: 12, course_default: 1, available: true, servings_left: 3 },
+  { id: 2, name: "Hara Bhara Kebab", description: "Spinach and pea patties, mint chutney",
+    category: "starter", price: 190, is_veg: true, spice: 1, tags: ["crispy", "light"],
+    allergens: [], ingredients: ["spinach", "peas", "potato"],
+    prep_min: 10, course_default: 1, available: true, servings_left: 8 },
+  { id: 3, name: "Chicken 65", description: "Fiery fried chicken, curry leaves",
+    category: "starter", price: 280, is_veg: false, spice: 3, tags: ["crispy", "fried"],
+    allergens: [], ingredients: ["chicken", "curry leaves", "chilli"],
+    prep_min: 12, course_default: 1, available: true, servings_left: 6 },
+  { id: 4, name: "Mushroom Chilli Dry", description: "Wok-tossed mushrooms, Indo-Chinese style",
+    category: "starter", price: 220, is_veg: true, spice: 3, tags: ["indo-chinese", "wok"],
+    allergens: ["soy"], ingredients: ["mushroom", "capsicum", "soy sauce", "chilli"],
+    prep_min: 10, course_default: 1, available: true, servings_left: 5 },
+  { id: 5, name: "Paneer Butter Masala", description: "Paneer in a rich tomato-butter gravy",
+    category: "main", price: 260, is_veg: true, spice: 2, tags: ["creamy", "rich", "comfort"],
+    allergens: ["dairy"], ingredients: ["paneer", "tomato", "butter", "cream"],
+    prep_min: 15, course_default: 2, available: true, servings_left: 4 },
+  { id: 6, name: "Chole Masala", description: "Punjabi chickpea curry",
+    category: "main", price: 210, is_veg: true, spice: 2, tags: ["hearty", "comfort"],
+    allergens: [], ingredients: ["chickpeas", "onion", "tomato"],
+    prep_min: 10, course_default: 2, available: true, servings_left: 10 },
+  { id: 7, name: "Veg Kolhapuri", description: "Mixed vegetables in a fiery Kolhapuri masala",
+    category: "main", price: 230, is_veg: true, spice: 3, tags: ["fiery", "mixed veg"],
+    allergens: [], ingredients: ["carrot", "beans", "potato", "coconut", "chilli"],
+    prep_min: 14, course_default: 2, available: true, servings_left: 7 },
+  { id: 8, name: "Butter Chicken", description: "Tandoori chicken in a mild makhani gravy",
+    category: "main", price: 340, is_veg: false, spice: 1, tags: ["creamy", "rich", "comfort"],
+    allergens: ["dairy"], ingredients: ["chicken", "tomato", "butter", "cream"],
+    prep_min: 16, course_default: 2, available: true, servings_left: 5 },
+  { id: 9, name: "Dal Tadka", description: "Yellow lentils tempered with garlic and cumin",
+    category: "main", price: 180, is_veg: true, spice: 1, tags: ["light", "comfort", "homestyle"],
+    allergens: [], ingredients: ["toor dal", "garlic", "cumin"],
+    prep_min: 8, course_default: 2, available: true, servings_left: 12 },
+  { id: 10, name: "Butter Roti", description: "Tandoor-baked wheat flatbread with butter",
+    category: "bread", price: 40, is_veg: true, spice: 0, tags: ["tandoor"],
+    allergens: ["gluten", "dairy"], ingredients: ["wheat flour", "butter"],
+    prep_min: 4, course_default: 2, available: true, servings_left: 30 },
+  { id: 11, name: "Garlic Naan", description: "Leavened bread, garlic and coriander",
+    category: "bread", price: 70, is_veg: true, spice: 0, tags: ["tandoor"],
+    allergens: ["gluten", "dairy"], ingredients: ["refined flour", "garlic", "butter"],
+    prep_min: 5, course_default: 2, available: false, servings_left: 0 },
+  { id: 12, name: "Gulab Jamun", description: "Warm milk dumplings in rose syrup",
+    category: "dessert", price: 120, is_veg: true, spice: 0, tags: ["sweet", "warm"],
+    allergens: ["dairy", "gluten"], ingredients: ["khoya", "sugar"],
+    prep_min: 3, course_default: 3, available: true, servings_left: 15 },
+  { id: 13, name: "Masala Chaas", description: "Spiced buttermilk",
+    category: "drink", price: 80, is_veg: true, spice: 1, tags: ["cooling", "light"],
+    allergens: ["dairy"], ingredients: ["yogurt", "cumin"],
+    prep_min: 2, course_default: 1, available: true, servings_left: 20 },
+];
+
+/* ===================== 3. API =====================
+   Small fetch helper. Own copy (not P3's shared api.js) so this page never blocks on anyone. */
+async function api(path, options = {}) {
+  const res = await fetch("/api" + path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) { const err = new Error(body.error || res.statusText); err.status = res.status; err.body = body; throw err; }
+  return body;
+}
+
+async function loadMenu() {
+  if (USE_MOCK) return structuredClone(MOCK_MENU);
+  try {
+    return await api("/menu");
+  } catch (e) {
+    // Backend not running yet (or network blip on first load): fall back to mock data.
+    console.warn("Menu API unreachable, using mock data", e);
+    USE_MOCK = true;
+    return structuredClone(MOCK_MENU);
+  }
+}
+
+// Mock version of POST /api/orders, so the cart can be tested without P2's backend.
+// Mirrors the contract: 409 insufficient_stock if any dish is short, else deduct and return an Order.
+let mockOrderSeq = 100;
+const mockOrdersByKey = {};
+function mockPlaceOrder(payload) {
+  if (mockOrdersByKey[payload.idempotency_key]) return mockOrdersByKey[payload.idempotency_key]; // same key -> same order
+  const byId = Object.fromEntries(MOCK_MENU.map(d => [d.id, d]));
+  const shortfalls = payload.items
+    .filter(i => byId[i.menu_item_id].servings_left < i.qty)
+    .map(i => ({ menu_item_id: i.menu_item_id, name: byId[i.menu_item_id].name,
+                 requested: i.qty, max_available: byId[i.menu_item_id].servings_left }));
+  if (shortfalls.length) {
+    const err = new Error("insufficient_stock"); err.status = 409;
+    err.body = { error: "insufficient_stock", shortfalls }; throw err;
+  }
+  payload.items.forEach(i => {
+    const d = byId[i.menu_item_id];
+    d.servings_left -= i.qty; d.available = d.servings_left > 0;
+  });
+  const courseNos = [...new Set(payload.items.map(i => i.course_no))].sort();
+  const order = {
+    id: ++mockOrderSeq, table_id: payload.table_id, status: "placed", created_at: new Date().toISOString(),
+    paid_at: null,
+    ...gstBreakup(payload.items.reduce((s, i) => s + byId[i.menu_item_id].price * i.qty, 0)),
+    items: payload.items.map(i => ({ ...i, name: byId[i.menu_item_id].name, unit_price: byId[i.menu_item_id].price })),
+    courses: courseNos.map(n => ({ course_no: n, status: "held", fired_at: null, ready_at: null, hints: [] })),
+  };
+  mockOrdersByKey[payload.idempotency_key] = order;
+  mockOrdersById[order.id] = order;
+  order._lastStep = Date.now(); // the mock kitchen starts its 4 s clock now
+  return structuredClone(order);
+}
+
+// Mock kitchen: in demo-data mode there is no staff screen, so this pretends to be the
+// kitchen. Every 4 s it moves the order one step (accept -> cook -> ready -> served).
+// Held courses stay held until the customer taps "Start next course" (that's the feature).
+const mockOrdersById = {};
+const MOCK_STEP_MS = 4000;
+const NEXT_STATUS = { fired: "preparing", preparing: "ready", ready: "served" };
+function mockGetOrder(id) {
+  const o = mockOrdersById[id];
+  if (!o) { const err = new Error("not found"); err.status = 404; throw err; }
+  const now = Date.now();
+  o._lastStep ??= now;
+  if (now - o._lastStep >= MOCK_STEP_MS) {
+    o._lastStep = now;
+    if (o.status === "placed") {
+      o.status = "accepted";
+      o.courses[0].status = "fired"; o.courses[0].fired_at = new Date().toISOString();
+    } else if (o.status === "accepted") {
+      o.courses.forEach(c => { if (NEXT_STATUS[c.status]) c.status = NEXT_STATUS[c.status]; });
+      if (o.courses.every(c => c.status === "served")) o.status = "completed";
+    }
+  }
+  return structuredClone(o);
+}
+function mockFireCourse(id, n) {
+  const o = mockOrdersById[id];
+  const c = o.courses.find(c => c.course_no === n);
+  if (o.status !== "accepted" || c.status !== "held") {
+    const err = new Error("invalid_transition"); err.status = 409;
+    err.body = { error: "invalid_transition", from: c.status, to: "fired" }; throw err;
+  }
+  c.status = "fired"; c.fired_at = new Date().toISOString();
+  return structuredClone(o);
+}
+
+async function placeOrder(payload) {
+  if (USE_MOCK) return mockPlaceOrder(payload);
+  return api("/orders", { method: "POST", body: JSON.stringify(payload) });
+}
+async function getOrder(id) {
+  if (USE_MOCK) return mockGetOrder(id);
+  return api(`/orders/${id}`);
+}
+async function fireCourse(id, n) {
+  if (USE_MOCK) return mockFireCourse(id, n);
+  return api(`/orders/${id}/courses/${n}/fire`, { method: "POST" });
+}
+
+// Very small stand-in for backend/recommend.py, used ONLY when the backend is
+// unreachable. The real recommender (Hinglish, allergies, relaxing, ranking) is the
+// Python one; this just keeps the box usable in demo-data mode.
+function mockRecommend(query, menu) {
+  const q = query.toLowerCase();
+  const c = {};
+  if (/non[\s-]?veg|chicken|mutton|egg|fish/.test(q)) c.veg = false;
+  else if (/\bveg|vegetarian/.test(q)) c.veg = true;
+  const price = q.match(/(?:under|below|within|max)\s*(?:₹|rs\.?)?\s*(\d{2,5})/) || q.match(/(\d{2,5})\s*(?:ke andar|tak)/);
+  if (price) c.max_price = Number(price[1]);
+  if (/mild|not spicy|less spicy|kam teekha/.test(q)) c.max_spice = 1;
+  else if (/spicy|teekha|tikha|hot/.test(q)) c.min_spice = 2;
+  const ex = q.match(/(?:without|no)\s+([a-z]+)/);
+  if (ex && !/meat|spic/.test(ex[1])) c.exclude = [ex[1].replace(/s$/, "")];
+  const taste = q.split(/\W+/).filter(w => w.length > 3);
+  const text = d => [d.name, d.description, ...(d.tags || []), ...(d.ingredients || [])].join(" ").toLowerCase();
+
+  const ok = menu.filter(d => d.available
+    && (c.veg === undefined || d.is_veg === c.veg)
+    && (!c.max_price || d.price <= c.max_price)
+    && (!c.min_spice || d.spice >= c.min_spice)
+    && (c.max_spice === undefined || d.spice <= c.max_spice)
+    && !(c.exclude || []).some(x => text(d).includes(x)));
+  const score = d => taste.filter(w => text(d).includes(w)).length * 2 + (c.min_spice ? d.spice - c.min_spice : 0);
+  ok.sort((a, b) => score(b) - score(a) || a.price - b.price);
+
+  return {
+    recommendations: ok.slice(0, 3).map(d => ({ menu_item_id: d.id, reason: [
+      c.veg === true ? "Veg ✓" : c.veg === false ? "Non-veg ✓" : "",
+      (c.min_spice || c.max_spice !== undefined) ? `Spice ${d.spice}/3 ✓` : "",
+      c.max_price ? `₹${d.price} (budget ₹${c.max_price}) ✓` : "",
+    ].filter(Boolean).join(" · ") || d.description })),
+    note: ok.length ? "" : "Nothing matched. Try a bigger budget or fewer filters.",
+    mode: "mock",
+    understood: c,
+  };
+}
+
+async function getRecommendations(query) {
+  if (USE_MOCK) return mockRecommend(query, state.menu);
+  try {
+    return await api("/recommend", { method: "POST", body: JSON.stringify({ query }) });
+  } catch (e) {
+    // Backend hiccup: still give an answer from the live menu we already have.
+    console.warn("recommend API failed, using local fallback", e);
+    return mockRecommend(query, state.menu);
+  }
+}
+
+/* ===================== 4. STATE ===================== */
+const state = {
+  menu: [],                 // [MenuItem] from the API
+  activeFilters: new Set(), // keys of FILTERS that are switched on
+  cart: new Map(),          // menu_item_id -> { qty, course_no }
+  shortfalls: {},           // menu_item_id -> max_available (from a 409 response)
+  idempotencyKey: null,     // one key per checkout attempt; reused on retry so a retry can't double-order
+  placing: false,           // true while the POST is in flight (button disabled)
+  recs: null,               // last recommender response, or null
+  asking: false,            // true while waiting for the recommender
+  order: null,              // the table's current Order (from GET /api/orders/{id})
+  firing: false,            // true while "Start next course" is in flight
+  confirmEarly: null,       // course_no the customer must tap again to start early
+};
+
+// crypto.randomUUID() only exists on https/localhost. Phones load the page over
+// plain http on the hotspot (http://192.168.x.x), so we need a fallback.
+function newKey() {
+  if (window.crypto?.randomUUID) return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// Any change to the cart makes it a different order, so it needs a new key.
+function cartChanged() { state.idempotencyKey = null; }
+
+const dishById = id => state.menu.find(d => d.id === Number(id));
+const cartSubtotal = () => [...state.cart].reduce((s, [id, l]) => s + (dishById(id)?.price || 0) * l.qty, 0);
+const cartCount = () => [...state.cart.values()].reduce((s, l) => s + l.qty, 0);
+
+/* ===================== 5. RENDER ===================== */
+const $ = id => document.getElementById(id);
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function renderChips() {
+  $("chips").innerHTML = Object.entries(FILTERS).map(([key, f]) =>
+    `<button class="chip" data-filter="${key}" aria-pressed="${state.activeFilters.has(key)}">${f.label}</button>`
+  ).join("");
+}
+
+function stockLabel(d) {
+  if (!d.available) return `<span class="stock-out">Sold out</span>`;
+  if (d.servings_left <= 3) return `<span class="stock-low">Only ${d.servings_left} left</span>`;
+  return "";
+}
+
+function dishHtml(d) {
+  const spice = d.spice > 0 ? `<span class="spice" title="Spice ${d.spice}/3">${"🌶".repeat(d.spice)}</span>` : "";
+  return `
+    <div class="dish ${d.available ? "" : "off"}">
+      <div class="dish-body">
+        <div class="name-row">
+          <span class="diet ${d.is_veg ? "veg" : "nonveg"}" title="${d.is_veg ? "Vegetarian" : "Non-vegetarian"}"></span>
+          <span class="dish-name">${escapeHtml(d.name)}</span>
+        </div>
+        <div class="desc">${escapeHtml(d.description)}</div>
+        <div class="meta"><span class="price">₹${d.price}</span>${spice}${stockLabel(d)}</div>
+      </div>
+      <button class="add" data-add="${d.id}" ${d.available ? "" : "disabled"}>${
+        !d.available ? "—" : state.cart.has(d.id) ? `Add (${state.cart.get(d.id).qty})` : "Add"}</button>
+    </div>`;
+}
+
+function renderMenu() {
+  const visible = state.menu.filter(d =>
+    [...state.activeFilters].every(key => FILTERS[key].test(d)));
+
+  if (visible.length === 0) {
+    $("menu").innerHTML = `<div class="empty">No dishes match these filters.</div>`;
+    return;
+  }
+  $("menu").innerHTML = CATEGORIES.map(([cat, label]) => {
+    const dishes = visible.filter(d => d.category === cat);
+    return dishes.length ? `<h2>${label}</h2>${dishes.map(dishHtml).join("")}` : "";
+  }).join("");
+}
+
+function renderHeader() {
+  $("tableTag").textContent = `Table ${TABLE_ID}`;
+  $("modeBadge").hidden = !USE_MOCK;
+}
+
+const COURSE_LABELS = { 1: "Course 1 · first", 2: "Course 2 · next", 3: "Course 3 · last" };
+
+function renderCart() {
+  const count = cartCount();
+  $("cartBar").hidden = count === 0 || !$("sheet").hidden;
+  $("cartCount").textContent = `View order · ${count} item${count === 1 ? "" : "s"}`;
+  const bill = gstBreakup(cartSubtotal());
+  $("cartTotal").textContent = `₹${bill.total} incl. GST`;
+
+  $("sheetTable").textContent = TABLE_ID;
+  // Estimated breakdown; the cashier's bill (from the server) is the final word.
+  $("sheetBill").innerHTML = count === 0 ? "" : `
+    <div class="bill-row"><span>Subtotal</span><span>${bill.subtotal.toFixed(2)}</span></div>
+    <div class="bill-row"><span>CGST 2.5%</span><span>${fmtPaise(bill.cgst_paise)}</span></div>
+    <div class="bill-row"><span>SGST 2.5%</span><span>${fmtPaise(bill.sgst_paise)}</span></div>
+    ${bill.round_off_paise ? `<div class="bill-row"><span>Round off</span><span>${fmtPaise(bill.round_off_paise, true)}</span></div>` : ""}
+    <div class="total"><span>Total</span><span>₹${bill.total}</span></div>
+    <div class="bill-fine">Includes 5% GST. No service charge. Your final bill comes from the cashier.</div>`;
+  // Show cart lines sorted by course, so the customer sees the order in which food will come.
+  const lines = [...state.cart].sort((a, b) => a[1].course_no - b[1].course_no);
+  $("cartLines").innerHTML = lines.map(([id, line]) => {
+    const d = dishById(id);
+    const max = state.shortfalls[id];
+    return `
+      <div class="line ${max !== undefined ? "short" : ""}">
+        <div class="line-top"><span>${escapeHtml(d.name)}</span><span>₹${d.price * line.qty}</span></div>
+        <div class="line-ctrl">
+          <span class="qty">
+            <button data-dec="${id}" aria-label="Fewer">−</button><span>${line.qty}</span><button data-inc="${id}" aria-label="More">+</button>
+          </span>
+          <select data-course="${id}" aria-label="Course for ${escapeHtml(d.name)}">
+            ${[1, 2, 3].map(n => `<option value="${n}" ${n === line.course_no ? "selected" : ""}>${COURSE_LABELS[n]}</option>`).join("")}
+          </select>
+        </div>
+        ${max !== undefined ? `<div class="short-msg">${max === 0 ? "Sold out — please remove it" : `Only ${max} left — please reduce`}</div>` : ""}
+      </div>`;
+  }).join("") || `<div class="empty">Your order is empty.</div>`;
+
+  $("placeOrder").disabled = state.placing || count === 0;
+  $("placeOrder").textContent = state.placing ? "Sending to kitchen…" : `Place order · ₹${bill.total}`;
+}
+
+// "Looking for: veg · spicy · under ₹250 · no mushroom" — shows the customer what we understood.
+function describeUnderstood(u = {}) {
+  const parts = [];
+  if (u.veg === true) parts.push("veg");
+  if (u.veg === false) parts.push("non-veg");
+  if (u.min_spice) parts.push(u.min_spice >= 3 ? "very spicy" : "spicy");
+  if (u.max_spice !== undefined) parts.push("mild");
+  if (u.max_price) parts.push(`under ₹${u.max_price}`);
+  if (u.category) parts.push(u.category);
+  (u.exclude || []).forEach(x => parts.push(`no ${x}`));
+  (u.allergens || []).forEach(x => parts.push(`no ${x} (allergy)`));
+  (u.taste || []).forEach(x => parts.push(`“${x}”`));
+  return parts.join(" · ");
+}
+
+function renderRecs() {
+  $("askBtn").disabled = state.asking;
+  $("askBtn").textContent = state.asking ? "…" : "Ask";
+  const r = state.recs;
+  if (!r) { $("recs").innerHTML = ""; return; }
+
+  const looking = describeUnderstood(r.understood);
+  // Re-read each dish from the CURRENT menu, so if it sold out since we asked,
+  // its Add button is disabled immediately.
+  const cards = r.recommendations.map(rec => {
+    const d = dishById(rec.menu_item_id);
+    if (!d) return "";
+    const inCart = state.cart.get(d.id)?.qty;
+    return `
+      <div class="rec">
+        <span class="diet ${d.is_veg ? "veg" : "nonveg"}"></span>
+        <div class="rec-body">
+          <div class="dish-name">${escapeHtml(d.name)} <span class="price">· ₹${d.price}</span></div>
+          <div class="rec-reason">${escapeHtml(rec.reason)}</div>
+        </div>
+        <button class="add" data-add="${d.id}" ${d.available ? "" : "disabled"}>${
+          !d.available ? "Sold out" : inCart ? `Add (${inCart})` : "Add"}</button>
+      </div>`;
+  }).join("");
+
+  $("recs").innerHTML = `
+    ${looking ? `<div class="looking">Looking for: <b>${escapeHtml(looking)}</b></div>` : ""}
+    ${cards}
+    ${r.note ? `<div class="rec-note">${escapeHtml(r.note)}</div>` : ""}
+    <button class="rec-clear" id="clearRecs" type="button">Clear suggestions</button>`;
+}
+
+async function ask(query) {
+  query = query.trim();
+  if (!query || state.asking) return;
+  state.asking = true; renderRecs();
+  try {
+    state.recs = await getRecommendations(query);
+  } finally {
+    state.asking = false; renderRecs();
+  }
+}
+
+const ORDER_MSG = {
+  placed:    ["Waiting for the kitchen to accept your order…", false],
+  accepted:  ["The kitchen has your order.", false],
+  completed: ["All served. Enjoy your meal!", false],
+  rejected:  ["Sorry, the kitchen couldn't accept this order. Please ask our staff.", true],
+  cancelled: ["This order was cancelled. Please ask our staff.", true],
+};
+const COURSE_STATUS = {
+  held: "On hold", fired: "Sent to kitchen", preparing: "Cooking", ready: "Ready", served: "Served",
+};
+
+// Which course can the customer start next? The lowest course still on hold,
+// but only once the kitchen has accepted the order.
+function nextHeldCourse(o) {
+  if (!o || o.status !== "accepted") return null;
+  return o.courses.filter(c => c.status === "held").sort((a, b) => a.course_no - b.course_no)[0] || null;
+}
+
+function renderStatus() {
+  const o = state.order;
+  $("status").hidden = !o;
+  if (!o) return;
+
+  const [msg, bad] = ORDER_MSG[o.status] || ["", false];
+  const next = nextHeldCourse(o);
+  // The course just before `next`: is it already ready/served, or still cooking?
+  const prev = next && o.courses.filter(c => c.course_no < next.course_no).sort((a, b) => b.course_no - a.course_no)[0];
+  const early = prev && !["ready", "served"].includes(prev.status);
+
+  const courses = [...o.courses].sort((a, b) => a.course_no - b.course_no).map(c => {
+    const items = o.items.filter(i => i.course_no === c.course_no).map(i => `${escapeHtml(i.name)} × ${i.qty}`).join(", ");
+    return `
+      <div class="course">
+        <div class="course-head">
+          <span class="course-title">Course ${c.course_no}</span>
+          <span class="pill ${c.status}">${COURSE_STATUS[c.status] || c.status}</span>
+        </div>
+        <div class="course-items">${items}</div>
+      </div>`;
+  }).join("");
+
+  let fireBtn = "";
+  if (next) {
+    // Only ask for the second tap while the previous course is still cooking;
+    // once it's ready, a stale "tap again" warning is dropped.
+    const confirming = early && state.confirmEarly === next.course_no;
+    const label = state.firing ? "Telling the kitchen…"
+      : confirming ? `Tap again to start course ${next.course_no} now (course ${prev.course_no} isn't ready yet)`
+      : `Start next course (course ${next.course_no})`;
+    fireBtn = `<button class="fire ${confirming ? "confirm" : ""}" id="fireBtn" data-course="${next.course_no}"
+                 data-early="${early ? 1 : 0}" ${state.firing ? "disabled" : ""}>${label}</button>`;
+  }
+  const finished = ["completed", "rejected", "cancelled"].includes(o.status);
+
+  $("status").innerHTML = `
+    <div class="status-head">
+      <h2>Your order #${o.id}</h2>
+      <span class="price">₹${o.total}</span>
+    </div>
+    <div class="status-msg ${bad ? "bad" : ""}">${msg}</div>
+    ${courses}
+    ${o.subtotal !== undefined ? `<div class="status-money">
+        Subtotal ₹${o.subtotal} + GST ₹${fmtPaise(o.cgst_paise + o.sgst_paise)}${
+        o.round_off_paise ? ` ${o.round_off_paise > 0 ? "+" : "−"} round off ₹${fmtPaise(Math.abs(o.round_off_paise))}` : ""}
+        = <b>₹${o.total}</b>${o.paid_at ? " · Paid ✓" : ""}</div>` : ""}
+    ${fireBtn}
+    ${finished ? `<button class="dismiss" id="dismissOrder">Hide this order</button>` : ""}`;
+}
+
+async function refreshOrder() {
+  const id = localStorage.getItem(`order:${TABLE_ID}`);
+  if (!id) { state.order = null; renderStatus(); return; }
+  try {
+    state.order = await getOrder(id);
+  } catch (e) {
+    if (e.status === 404) { localStorage.removeItem(`order:${TABLE_ID}`); state.order = null; } // e.g. after a demo reset
+    else console.warn("order poll failed, keeping last status", e);                           // network blip
+  }
+  renderStatus();
+}
+
+async function startCourse(n, early) {
+  // Starting a course before the previous one is ready needs a second tap (no popups).
+  if (early && state.confirmEarly !== n) { state.confirmEarly = n; renderStatus(); return; }
+  state.confirmEarly = null; state.firing = true; renderStatus();
+  try {
+    state.order = await fireCourse(state.order.id, n);
+  } catch (e) {
+    // 409 = staff already started it from the kitchen screen. Not an error for the customer.
+    if (e.status !== 409) showError("error", "Couldn't reach the kitchen. Please try again.");
+    await refreshOrder();
+  } finally {
+    state.firing = false; renderStatus();
+  }
+}
+
+function showError(el, msg) { $(el).textContent = msg; $(el).hidden = !msg; }
+
+function openCart()  { $("sheet").hidden = false; $("backdrop").hidden = false; renderCart(); }
+function closeCart() { $("sheet").hidden = true;  $("backdrop").hidden = true;  renderCart(); }
+
+/* ===================== 6. EVENTS ===================== */
+$("chips").addEventListener("click", e => {
+  const key = e.target.closest("[data-filter]")?.dataset.filter;
+  if (!key) return;
+  state.activeFilters.has(key) ? state.activeFilters.delete(key) : state.activeFilters.add(key);
+  renderChips(); renderMenu();
+});
+
+function changeQty(id, delta) {
+  id = Number(id);
+  const d = dishById(id);
+  const line = state.cart.get(id) || { qty: 0, course_no: d.course_default || 1 };
+  line.qty += delta;
+  if (line.qty <= 0) state.cart.delete(id); else state.cart.set(id, line);
+  delete state.shortfalls[id]; // the customer is fixing this line
+  cartChanged();
+  renderMenu(); renderCart(); renderRecs();
+}
+
+$("status").addEventListener("click", e => {
+  const btn = e.target.closest("#fireBtn");
+  if (btn) startCourse(Number(btn.dataset.course), btn.dataset.early === "1");
+  if (e.target.id === "dismissOrder") {
+    localStorage.removeItem(`order:${TABLE_ID}`); state.order = null; renderStatus();
+  }
+});
+
+$("askForm").addEventListener("submit", e => { e.preventDefault(); ask($("askInput").value); });
+$("examples").addEventListener("click", e => {
+  if (e.target.tagName !== "BUTTON") return;
+  $("askInput").value = e.target.textContent;
+  ask(e.target.textContent);
+});
+$("recs").addEventListener("click", e => {
+  const id = e.target.closest("[data-add]")?.dataset.add;
+  if (id) changeQty(id, +1);
+  if (e.target.id === "clearRecs") { state.recs = null; $("askInput").value = ""; renderRecs(); }
+});
+
+$("menu").addEventListener("click", e => {
+  const id = e.target.closest("[data-add]")?.dataset.add;
+  if (id) changeQty(id, +1);
+});
+
+$("openCart").addEventListener("click", openCart);
+$("closeCart").addEventListener("click", closeCart);
+$("backdrop").addEventListener("click", closeCart);
+
+$("cartLines").addEventListener("click", e => {
+  const inc = e.target.closest("[data-inc]")?.dataset.inc;
+  const dec = e.target.closest("[data-dec]")?.dataset.dec;
+  if (inc) changeQty(inc, +1);
+  if (dec) changeQty(dec, -1);
+});
+
+$("cartLines").addEventListener("change", e => {
+  const id = e.target.dataset.course;
+  if (!id) return;
+  state.cart.get(Number(id)).course_no = Number(e.target.value);
+  cartChanged();
+  renderCart();
+});
+
+$("placeOrder").addEventListener("click", async () => {
+  if (state.placing || state.cart.size === 0) return; // guard against double taps
+  state.placing = true;
+  showError("placeError", "");
+  renderCart();
+
+  // Reuse the key if this is a retry of the same cart: the backend then returns
+  // the existing order instead of creating (and deducting stock for) a second one.
+  state.idempotencyKey ||= newKey();
+  const payload = {
+    table_id: TABLE_ID,
+    idempotency_key: state.idempotencyKey,
+    items: [...state.cart].map(([id, l]) => ({ menu_item_id: id, qty: l.qty, course_no: l.course_no })),
+  };
+
+  try {
+    const order = await placeOrder(payload);
+    // Remember the order so the status survives a page refresh on the phone.
+    localStorage.setItem(`order:${TABLE_ID}`, String(order.id));
+    state.cart.clear(); state.shortfalls = {}; state.idempotencyKey = null;
+    state.order = order; state.recs = null;
+    closeCart();
+    renderStatus(); renderRecs();
+    window.scrollTo({ top: 0, behavior: "smooth" }); // show the status panel
+    await refreshMenu(); // stock just changed, so show fresh availability
+  } catch (err) {
+    if (err.status === 409 && err.body?.error === "insufficient_stock") {
+      // Highlight exactly which dishes are short and by how much.
+      state.shortfalls = Object.fromEntries(err.body.shortfalls.map(s => [s.menu_item_id, s.max_available]));
+      showError("placeError", "Some dishes just ran low. Please adjust the highlighted items.");
+      state.idempotencyKey = null; // the customer must change the cart, so the next try is a new order
+      refreshMenu();
+    } else if (err.status) {
+      showError("placeError", `The kitchen couldn't accept this order (${err.message}). Please ask staff.`);
+    } else {
+      // Network error: we don't know if the order arrived. Keep the same key, so retrying is safe.
+      showError("placeError", "Couldn't reach the kitchen. Check Wi-Fi and tap Place order again.");
+    }
+  } finally {
+    state.placing = false;
+    renderCart();
+  }
+});
+
+/* ===================== 7. START ===================== */
+async function refreshMenu() {
+  state.menu = await loadMenu();
+  renderHeader(); renderMenu(); renderCart(); renderRecs();
+}
+
+// Polling: if one poll fails (network blip), keep showing the last good menu.
+// We never silently switch to mock data in the middle of a demo.
+async function pollMenu() {
+  try { state.menu = await api("/menu"); renderMenu(); renderCart(); renderRecs(); }
+  catch (e) { console.warn("poll failed, keeping last menu", e); }
+}
+
+renderChips();
+refreshMenu();
+// Keep availability live: if the kitchen runs out of paneer, the phone shows it within 2 s.
+setInterval(() => { if (!USE_MOCK) pollMenu(); }, POLL_MS);
+// Order status: poll every 2 s while there is an order (contract: polling, no WebSockets).
+refreshOrder();
+setInterval(() => { if (state.order || localStorage.getItem(`order:${TABLE_ID}`)) refreshOrder(); }, POLL_MS);
+</script>
+</body>
+</html>
